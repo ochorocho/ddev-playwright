@@ -1,5 +1,5 @@
 import { test as base, expect } from '@playwright/test';
-import { withFollowAlong } from '../.ddev/playwright/follow-fixture.cjs';
+import { withFollowAlong } from '@ochorocho/playwright-popcorn';
 
 const test = withFollowAlong(base);
 

@@ -182,75 +182,72 @@ show_report() {
     wait $!
 }
 
-FOLLOW_VIEWER="/mnt/ddev_config/playwright/follow-viewer.cjs"
+# Runs "$@" plus the arguments from PLAYWRIGHT_ARGS_B64 in the container (see the script)
+EXEC_WITH_ARGS="/mnt/ddev_config/playwright/exec-with-args.sh"
 
 stop_follow_viewer() {
-    ddev exec -s playwright bash -c "pkill -f '^node .*follow-viewer.cjs|^tail .*follow-viewer.log' 2>/dev/null; exit 0" 2>/dev/null || true
+    ddev exec -s playwright bash -c "pkill -INT -f '^node .*playwright-popcorn' 2>/dev/null; exit 0" 2>/dev/null || true
 }
 
+# Also on HUP: the terminal may be gone, so stop the viewer before writing anything
 cleanup_follow() {
-    echo ""
     stop_follow_viewer
+    echo "" 2>/dev/null || true
     exit 0
 }
 
-# Run tests one by one with a live viewer (see .ddev/playwright/follow-fixture.cjs).
-# In a terminal the viewer runs the tests (picked in its sidebar); otherwise this script does.
+# Check if @ochorocho/playwright-popcorn (the follow viewer) is installed in the project
+check_popcorn_installed() {
+    if ! ddev exec -s playwright test -x "${PLAYWRIGHT_WORK_DIR}/node_modules/.bin/playwright-popcorn" 2>/dev/null; then
+        echo -e "${RED}Error:${NC} follow needs @ochorocho/playwright-popcorn in your project."
+        echo ""
+        echo "Install it with:"
+        echo "  ddev exec -s playwright npm install -D @ochorocho/playwright-popcorn"
+        echo ""
+        echo "See https://github.com/ochorocho/playwright-popcorn for the test setup."
+        exit 1
+    fi
+}
+
+# Run tests one by one with a live viewer (@ochorocho/playwright-popcorn).
+# In a terminal the viewer runs the tests picked in its sidebar; otherwise the tests run once.
 follow_tests() {
     check_playwright_installed
+    check_popcorn_installed
 
-    local follow_port interactive=false status=0 follow_args=""
+    local follow_port follow_args="" pid attempts=0
     follow_port=$(get_follow_port)
-    [ -t 0 ] && [ -t 1 ] && interactive=true
     # NUL-separated and base64-encoded, so the arguments survive `ddev exec` unchanged
     if [ $# -gt 0 ]; then
         follow_args=$(printf '%s\0' "$@" | base64 | tr -d '\n')
     fi
+    local popcorn=(env "PLAYWRIGHT_ARGS_B64=${follow_args}" bash "${EXEC_WITH_ARGS}"
+        npx playwright-popcorn --host=0.0.0.0 --port=9325 "--slow-mo=${SLOW_MO:-1000}" "--test-delay=${TEST_DELAY:-0}")
 
     stop_follow_viewer
-    trap cleanup_follow INT TERM
-    # stdin from /dev/null: with a TTY, ddev exec allocates one and the viewer dies when the exec ends
-    ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright \
-        env "PLAYWRIGHT_SLOWMO=${SLOW_MO:-1000}" "PLAYWRIGHT_TEST_DELAY=${TEST_DELAY}" "PLAYWRIGHT_FOLLOW_ARGS=${follow_args}" \
-        bash -c "setsid node ${FOLLOW_VIEWER} > /tmp/follow-viewer.log 2>&1 < /dev/null &" < /dev/null
 
-    local attempts=0
+    if ! { [ -t 0 ] && [ -t 1 ]; }; then
+        # No terminal (CI, scripts): run once and exit with Playwright's exit code
+        ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright "${popcorn[@]}" --once
+        exit $?
+    fi
+
+    trap cleanup_follow INT TERM HUP
+    ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright "${popcorn[@]}" &
+    pid=$!
     until ddev exec -s playwright curl -sf -o /dev/null http://localhost:9325/status 2>/dev/null; do
         attempts=$((attempts + 1))
-        if [ "${attempts}" -ge 10 ]; then
-            echo -e "${RED}Error:${NC} follow-along viewer did not start. Log:"
-            ddev exec -s playwright cat /tmp/follow-viewer.log || true
+        if ! kill -0 "${pid}" 2>/dev/null || [ "${attempts}" -ge 15 ]; then
+            echo -e "${RED}Error:${NC} the follow viewer did not start (see the output above)."
+            stop_follow_viewer
             exit 1
         fi
         sleep 1
     done
 
-    echo -e "${GREEN}Follow along at:${NC}"
-    echo "  ${DDEV_PRIMARY_URL}:${follow_port}"
-    echo ""
-
-    if [ "${interactive}" = true ]; then
-        ddev launch ":${follow_port}"
-        if [ $# -gt 0 ]; then
-            # Give the browser a moment to connect before the first test starts
-            sleep 2
-            ddev exec -s playwright curl -sf -o /dev/null -X POST http://localhost:9325/run
-        fi
-        echo "Pick tests to run in the viewer. Their output is shown here. Press Ctrl+C to stop."
-        ddev exec -s playwright tail -n +2 -f /tmp/follow-viewer.log &
-        wait $!
-        exit 0
-    fi
-
-    # Defaults for following along: 1s per action, one test at a time, no timeout
-    ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright \
-        env "PLAYWRIGHT_SLOWMO=${SLOW_MO:-1000}" "PLAYWRIGHT_TEST_DELAY=${TEST_DELAY}" PLAYWRIGHT_FOLLOW=1 \
-        npx playwright test --workers=1 --timeout=0 "$@" || status=$?
-
-    echo ""
-    echo "Viewer received $(ddev exec -s playwright curl -s http://localhost:9325/status | sed -E 's/.*"frames":([0-9]+).*/\1/') frames."
-    stop_follow_viewer
-    exit "${status}"
+    echo -e "${GREEN}Follow along at:${NC} ${DDEV_PRIMARY_URL}:${follow_port}"
+    ddev launch ":${follow_port}"
+    wait "${pid}"
 }
 
 # Show help text
@@ -270,7 +267,7 @@ show_help() {
     echo "  --dir=<path>    Override the Playwright working directory for this command."
     echo "                  Path is relative to the project root (e.g., --dir=test/E2E)."
     echo "  --slow-mo=<ms>  Slow down each Playwright operation (see Configuration below)."
-    echo "  --test-delay=<ms>  Pause after each test (follow mode, needs the follow fixture)."
+    echo "  --test-delay=<ms>  Pause after each test (follow mode, needs the popcorn fixture)."
     echo ""
     echo -e "${BOLD}Examples:${NC}"
     echo "  ddev playwright test                             Run all tests headlessly"
@@ -290,8 +287,9 @@ show_help() {
     echo "  --slow-mo sets PLAYWRIGHT_SLOWMO in the container. Add to playwright.config.ts:"
     echo "    use: { launchOptions: { slowMo: Number(process.env.PLAYWRIGHT_SLOWMO ?? 0) } }"
     echo ""
-    echo "  follow streams the browser live. Use the add-on's fixture in your tests:"
-    echo "    import { withFollowAlong } from '<path>/.ddev/playwright/follow-fixture.cjs';"
+    echo "  follow needs @ochorocho/playwright-popcorn and its fixture in your tests:"
+    echo "    ddev exec -s playwright npm install -D @ochorocho/playwright-popcorn"
+    echo "    import { withFollowAlong } from '@ochorocho/playwright-popcorn';"
     echo "    export const test = withFollowAlong(base);"
     echo ""
     echo "  Set test directory (if Playwright is not in project root):"

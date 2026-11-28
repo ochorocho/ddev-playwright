@@ -3,8 +3,6 @@ name: playwright
 project_files:
   - docker-compose.playwright.yaml
   - commands/host/playwright
-  - playwright/follow-viewer.cjs
-  - playwright/follow-viewer.html
-  - playwright/follow-fixture.cjs
+  - playwright/exec-with-args.sh
 
 ddev_version_constraint: '>= v1.24.3'

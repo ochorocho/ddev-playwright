@@ -233,6 +233,7 @@ use_subdir_fixture() {
   assert_output --partial "SLOWMO=50"
 }
 
+# POPCORN_PACKAGE: npm package spec or a local `npm pack` tarball of @ochorocho/playwright-popcorn
 @test "follow runs tests one by one with a live viewer" {
   set -eu -o pipefail
   run ddev add-on get "${DIR}"
@@ -241,8 +242,20 @@ use_subdir_fixture() {
   assert_success
   run ddev exec -s playwright npm install
   assert_success
-  assert_file_exist "${TESTDIR}/.ddev/playwright/follow-fixture.cjs"
   cp "${DIR}/tests/testdata-follow/follow.spec.ts" "${TESTDIR}/tests/"
+
+  echo "# follow asks for the package when it is missing" >&3
+  run ddev playwright follow
+  assert_failure
+  assert_output --partial "follow needs @ochorocho/playwright-popcorn"
+
+  local package="${POPCORN_PACKAGE:-@ochorocho/playwright-popcorn}"
+  if [ -f "${package}" ]; then
+    cp "${package}" "${TESTDIR}/popcorn.tgz"
+    package=./popcorn.tgz
+  fi
+  run ddev exec -s playwright npm install --no-save "${package}"
+  assert_success
 
   run ddev playwright --test-delay=abc follow
   assert_failure
@@ -254,30 +267,19 @@ use_subdir_fixture() {
   assert_output --partial "2 passed"
   assert_output --regexp "Viewer received [1-9][0-9]* frames"
 
+  echo "# arguments with spaces, quotes and parentheses arrive unchanged" >&3
+  run ddev playwright --slow-mo=0 follow -g "follow (first|nothing)$" --grep-invert "it's not"
+  assert_success
+  assert_output --partial "1 passed"
+
   echo "# viewer is stopped after a non-interactive run" >&3
   run ddev exec -s playwright curl -sf http://localhost:9325/status
   assert_failure
 
-  echo "# the viewer lists the tests and runs a single one" >&3
-  ddev exec -s playwright bash -c "setsid node /mnt/ddev_config/playwright/follow-viewer.cjs > /tmp/follow-viewer.log 2>&1 < /dev/null &" < /dev/null
-  for _ in 1 2 3 4 5 6 7 8 9 10; do ddev exec -s playwright curl -sf -o /dev/null localhost:9325/status && break; sleep 1; done
-  run ddev exec -s playwright curl -sf localhost:9325/tests
-  assert_success
-  assert_output --partial '"follow first"'
-  key=$(echo "${output}" | node -e 'const { tests } = JSON.parse(require("fs").readFileSync(0)); console.log(tests.find((t) => t.titles.at(-1) === "follow first").key)')
-  printf '{"tests":["%s"]}' "${key}" > "${TESTDIR}/.ddev/run-one.json"
-  run ddev exec -s playwright curl -sf -X POST --data-binary @/mnt/ddev_config/run-one.json localhost:9325/run
-  assert_success
-  for _ in $(seq 60); do
-    ddev exec -s playwright curl -s localhost:9325/status | grep -q '"running":false' && break
-    sleep 1
-  done
-  run ddev exec -s playwright curl -s localhost:9325/status
-  assert_output --partial '"exitCode":0'
-  assert_output --partial '"title":"follow first"'
-  run ddev exec -s playwright cat /tmp/follow-viewer.log
-  assert_output --partial "1 passed"
-  ddev exec -s playwright pkill -f follow-viewer.cjs || true
+  echo "# Playwright's exit code is passed on" >&3
+  run ddev playwright --slow-mo=0 follow -g "no such test"
+  assert_failure
+  assert_output --partial "No tests found"
 
   echo "# Without follow, the fixture is inert (no viewer needed)" >&3
   run ddev playwright test -g "follow "
@@ -292,8 +294,7 @@ use_subdir_fixture() {
 
   run ddev add-on remove playwright
   assert_success
-  assert_file_not_exist "${TESTDIR}/.ddev/playwright/follow-viewer.cjs"
-  assert_file_not_exist "${TESTDIR}/.ddev/playwright/follow-fixture.cjs"
+  assert_file_not_exist "${TESTDIR}/.ddev/playwright/exec-with-args.sh"
 }
 
 # bats test_tags=release

@@ -88,11 +88,17 @@ The report is accessible at `https://<DDEV_SITENAME>.ddev.site:9324` (shown in `
 
 `ddev playwright follow` runs the selected tests one at a time, slowly, and streams the browser to a live viewer page in your own browser. You can watch a demo, an onboarding walkthrough or a failing flow as it happens. Each action highlights its target element and shows its name (for example "Fill" or "Click"). The viewer's header shows the current test, its project and its result.
 
-Everything runs inside the Playwright container: no VNC, and nothing to install on your machine.
+The viewer is the npm package [@ochorocho/playwright-popcorn](https://github.com/ochorocho/playwright-popcorn), which also works without DDEV. The add-on runs it inside the Playwright container and opens it for you: no VNC, and nothing to install on your machine.
 
 #### Setup (once per project)
 
-1. Read `PLAYWRIGHT_SLOWMO` in `playwright.config.ts` (see [Slow Motion](#slow-motion)):
+1. Install the package in your Playwright project:
+
+   ```bash
+   ddev exec -s playwright npm install -D @ochorocho/playwright-popcorn
+   ```
+
+2. Read `PLAYWRIGHT_SLOWMO` in `playwright.config.ts` (see [Slow Motion](#slow-motion)):
 
    ```ts
    use: {
@@ -100,18 +106,18 @@ Everything runs inside the Playwright container: no VNC, and nothing to install 
    },
    ```
 
-2. Wrap your `test` with the fixture the add-on installs at `.ddev/playwright/follow-fixture.cjs`. Do this in each spec, or once in your shared fixtures file:
+3. Wrap your `test` with the package's fixture. Do this in each spec, or once in your shared fixtures file:
 
    ```ts
    import { test as base, expect } from '@playwright/test';
-   import { withFollowAlong } from '../.ddev/playwright/follow-fixture.cjs'; // path relative to this file
+   import { withFollowAlong } from '@ochorocho/playwright-popcorn';
 
    export const test = withFollowAlong(base);
    ```
 
    If you already extend `test`, wrap the base first: `withFollowAlong(base).extend({ … })`.
 
-The fixture does nothing outside `ddev playwright follow`, so normal test runs are unaffected. Tests that don't use the wrapped `test` still run paced, but they don't appear in the viewer.
+The fixture does nothing outside `ddev playwright follow`, so normal test runs are unaffected. Tests that don't use the wrapped `test` still run paced, but have no live view and no result in the sidebar; their output still shows in the viewer.
 
 #### Usage
 
@@ -134,7 +140,7 @@ ddev playwright follow [options] [test filters and npx playwright test options]
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--slow-mo=<ms>` | `1000` | Delay before each browser action. Needs the config snippet from setup step 1. `--slow-mo=0` turns it off. |
+| `--slow-mo=<ms>` | `1000` | Delay before each browser action. Needs the config snippet from setup step 2. `--slow-mo=0` turns it off. |
 | `--test-delay=<ms>` | `0` | Pause after each test, so viewers can look at the end state. Needs the fixture. |
 | `--dir=<path>` | `PLAYWRIGHT_TEST_DIR` or project root | Playwright working directory, relative to the project root. |
 | anything else | – | Passed through to `npx playwright test` (files, `file:line`, `-g`, `--grep-invert`, `--project`, `-c`, `--last-failed`, …). |
@@ -143,7 +149,7 @@ The add-on's own options (`--slow-mo`, `--test-delay`, `--dir`) can go before or
 
 #### What happens when you run it
 
-1. A viewer server starts in the Playwright container. Any viewer left over from an earlier run is stopped first.
+1. `playwright-popcorn` starts in the Playwright container. Any viewer left over from an earlier run is stopped first.
 2. The viewer opens in your browser at `https://<DDEV_SITENAME>.ddev.site:9326` (HTTP: port `9325`).
 3. If you passed test filters or files, those tests start right away. Without any, nothing runs until you pick tests in the viewer.
 4. The browser streams to the viewer live. The terminal shows the Playwright output of every run.
@@ -171,7 +177,7 @@ Each row shows the result of its last run: running (pulsing), passed (green), fa
 - The live view needs Playwright **1.59 or newer** (`page.screencast`). With older versions the tests still run paced, and the fixture prints a one-line warning.
 - The action highlights are drawn into the page itself. Screenshots or visual comparisons taken during a follow run can include them, so don't record reference images in follow mode.
 - Only one follow viewer per project can run at a time. A second `ddev playwright follow` stops the first one's viewer. The viewer runs one selection at a time.
-- If you see `follow-along viewer did not start`, check `ddev logs -s playwright` and `ddev exec -s playwright cat /tmp/follow-viewer.log`. Also make sure the add-on is up to date (`ddev add-on get ochorocho/ddev-playwright && ddev restart`).
+- If you see `the follow viewer did not start`, the error is printed above it. Also make sure the add-on is up to date (`ddev add-on get ochorocho/ddev-playwright && ddev restart`).
 
 ## Accessing Your Web Application from Tests
 
