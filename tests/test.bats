@@ -233,6 +233,46 @@ use_subdir_fixture() {
   assert_output --partial "SLOWMO=50"
 }
 
+@test "container user is configurable for rootless Docker" {
+  set -eu -o pipefail
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+  run ddev exec -s playwright npm install
+  assert_success
+
+  echo "# runs as DDEV_UID by default, with a 1 GB /dev/shm" >&3
+  run ddev exec -s playwright id -u
+  assert_output "$(id -u)"
+  run ddev exec -s playwright df -k --output=size /dev/shm
+  assert_output --partial "1048576"
+
+  echo "# PLAYWRIGHT_CONTAINER_USER from .env.playwright switches it" >&3
+  run ddev dotenv set .ddev/.env.playwright --playwright-container-user=0:0
+  assert_success
+  run ddev restart -y
+  assert_success
+  run ddev exec -s playwright id -u
+  assert_output "0"
+  run ddev playwright test -g "slowmo env"
+  assert_success
+  assert_output --partial "1 passed"
+
+  # Docker Desktop's file sharing ignores container uids, so only Linux can show this
+  if [ "$(uname -s)" = "Linux" ]; then
+    echo "# a container user that cannot write gets a pointer to the setting" >&3
+    run ddev dotenv set .ddev/.env.playwright --playwright-container-user=12345:12345
+    assert_success
+    run ddev restart -y
+    assert_success
+    run ddev playwright test
+    assert_failure
+    assert_output --partial "cannot write to /var/www/html"
+    assert_output --partial "--playwright-container-user=0:0"
+  fi
+}
+
 @test "arguments reach playwright unchanged" {
   set -eu -o pipefail
   run ddev add-on get "${DIR}"

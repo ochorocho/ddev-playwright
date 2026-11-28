@@ -8,7 +8,11 @@ services:
     # Reaps orphaned processes (viewer, killed browsers) and stops the container promptly on SIGTERM
     init: true
     command: tail -f /dev/null
-    user: "${DDEV_UID}:${DDEV_GID}"
+    # Your uid, so test results belong to you on Linux. Rootless Docker needs 0:0 instead:
+    # ddev dotenv set .ddev/.env.playwright --playwright-container-user=0:0
+    user: "${PLAYWRIGHT_CONTAINER_USER:-${DDEV_UID}:${DDEV_GID}}"
+    # Docker's default 64 MB /dev/shm crashes Chromium on heavy pages
+    shm_size: 1gb
     expose:
       - "8077"
       - "9323"
@@ -16,7 +20,7 @@ services:
     environment:
       - VIRTUAL_HOST=$DDEV_HOSTNAME
       - DDEV_SITENAME=${DDEV_SITENAME}
-      # The container runs as DDEV_UID, which has no home directory in the image; npm needs a writable one
+      # DDEV_UID has no home directory in the image; npm needs a writable one
       - HOME=/tmp
       - HTTP_EXPOSE=8077:8077,9323:9323,9325:9325
       - HTTPS_EXPOSE=8078:8077,9324:9323,9326:9325

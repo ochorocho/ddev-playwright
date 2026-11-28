@@ -261,6 +261,23 @@ ddev restart
 
 The image version **must match** your installed `@playwright/test` version. Check the available tags at the [Microsoft Artifact Registry](https://mcr.microsoft.com/en-us/artifact/mar/playwright/tags).
 
+### Container User
+
+The Playwright container runs as your user (`DDEV_UID:DDEV_GID`), so `test-results/`, reports and other files Playwright writes belong to you on Linux, not to root.
+
+With **rootless Docker** this has to change. There only root inside the container maps to the owner of your project files; every other container user is a stranger to them, and the first test fails with `EACCES: permission denied, mkdir '/var/www/html/test-results'`. `ddev playwright` checks this before running and points you here. Run the container as root:
+
+```bash
+ddev dotenv set .ddev/.env.playwright --playwright-container-user=0:0
+ddev restart
+```
+
+Files written as root still belong to you, because rootless Docker maps root to your user. Don't use `0:0` with normal (rootful) Docker on Linux, or the files end up owned by root.
+
+Set the value in `.ddev/.env.playwright` (or `.ddev/.env`). Variables exported in your shell or a CI job don't reach DDEV's compose configuration. For a CI-only setting, write the file in the job before `ddev start`.
+
+If you prefer a compose override instead, mind the file name: DDEV loads `.ddev/docker-compose.*.yaml` sorted by name and the last file wins. `docker-compose.playwright-ci.yaml` sorts *before* `docker-compose.playwright.yaml` (`-` comes before `.`), so the add-on's setting silently wins; `docker-compose.playwright_ci.yaml` sorts after it.
+
 ### Service Ports
 
 | Port | Protocol | Purpose |
@@ -310,8 +327,10 @@ Firefox can occasionally hang inside Docker containers. This is a [known Playwri
 
 ### File Permissions
 
-If test artifacts (screenshots, reports) have incorrect permissions, you can fix them with:
+`EACCES: permission denied` when Playwright writes `test-results/` usually means rootless Docker: see [Container User](#container-user).
+
+Files left owned by root by an older add-on version (which ran the container as root) can be handed back to you with:
 
 ```bash
-ddev exec -s playwright chown -R $(id -u):$(id -g) /var/www/html/test-results /var/www/html/playwright-report 2>/dev/null || true
+docker exec -u root ddev-<DDEV_SITENAME>-playwright chown -R "$(id -u):$(id -g)" /var/www/html/test-results /var/www/html/playwright-report
 ```

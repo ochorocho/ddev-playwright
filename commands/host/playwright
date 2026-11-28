@@ -126,6 +126,19 @@ check_playwright_installed() {
     fi
 }
 
+# Under rootless Docker only root in the container maps to the owner of the
+# project files; any other container user gets EACCES on test-results/.
+check_project_writable() {
+    if ! ddev exec -s playwright test -w "${PLAYWRIGHT_WORK_DIR}" 2>/dev/null; then
+        echo -e "${RED}Error:${NC} the Playwright container (user $(ddev exec -s playwright id -u 2>/dev/null)) cannot write to ${PLAYWRIGHT_WORK_DIR}."
+        echo ""
+        echo "With rootless Docker, run the container as root:"
+        echo "  ddev dotenv set .ddev/.env.playwright --playwright-container-user=0:0"
+        echo "  ddev restart"
+        exit 1
+    fi
+}
+
 # Kill Playwright processes in the container and exit cleanly
 cleanup_ui() {
     echo ""
@@ -136,6 +149,7 @@ cleanup_ui() {
 # Launch Playwright UI mode in the browser (foreground, Ctrl+C to stop)
 launch_ui_mode() {
     check_playwright_installed
+    check_project_writable
 
     local ui_port
     ui_port=$(get_ui_port)
@@ -222,6 +236,7 @@ check_popcorn_installed() {
 # In a terminal the viewer runs the tests picked in its sidebar; otherwise the tests run once.
 follow_tests() {
     check_playwright_installed
+    check_project_writable
     check_popcorn_installed
 
     local follow_port pid attempts=0
@@ -301,6 +316,10 @@ show_help() {
     echo "    ddev dotenv set .ddev/.env.playwright --playwright-test-dir=\"test/Playwright\""
     echo "    ddev restart"
     echo ""
+    echo "  Rootless Docker (EACCES on test-results/): run the container as root:"
+    echo "    ddev dotenv set .ddev/.env.playwright --playwright-container-user=0:0"
+    echo "    ddev restart"
+    echo ""
     echo "  Change Docker image version:"
     echo "    ddev dotenv set .ddev/.env.playwright --playwright-docker-image=\"mcr.microsoft.com/playwright:v1.50.0-noble\""
     echo "    ddev restart"
@@ -336,6 +355,7 @@ case "${CMD}" in
         ;;
     *)
         check_playwright_installed
+        check_project_writable
         # Pass all arguments through to npx playwright in the container, unchanged
         # ddev exec -d sets working directory (not detached mode)
         ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright "${ENV_PREFIX[@]}" "PLAYWRIGHT_ARGS_B64=$(encode_args "$@")" \
