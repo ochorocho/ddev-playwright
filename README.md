@@ -47,6 +47,7 @@ If you use a different version, update the Docker image accordingly (see [Config
 | `ddev playwright test --retries=2` | Retry failed tests up to 2 times |
 | `ddev playwright browser` | Launch the interactive Playwright UI mode |
 | `ddev playwright show-report` | Open the last HTML test report in your browser |
+| `ddev playwright follow [test options]` | Run tests one by one and watch them live (see [Follow-Along Mode](#follow-along-mode)) |
 | `ddev playwright --version` | Show the installed Playwright version |
 | `ddev playwright install` | Install browser binaries (usually not needed) |
 | `ddev playwright --dir=<path> test` | Run tests from a different directory |
@@ -82,6 +83,32 @@ ddev playwright show-report
 ```
 
 The report is accessible at `https://<DDEV_SITENAME>.ddev.site:9324` (shown in `ddev describe`).
+
+### Follow-Along Mode
+
+`ddev playwright follow` runs the selected tests one at a time, slowly, and streams the browser to a live viewer page. You can watch a demo, an onboarding walkthrough or a failing flow as it happens. Each action highlights its target element and shows its name (for example "Click").
+
+```bash
+ddev playwright follow -g @demo                                # tests tagged @demo, 1s per action
+ddev playwright follow tests/checkout.spec.ts:12               # a single test
+ddev playwright --slow-mo=500 --test-delay=3000 follow -g login  # 0.5s per action, 3s pause between tests
+```
+
+- Selects tests with any `npx playwright test` option (files, `file:line`, `-g`, `--project`, …).
+- Always runs with `--workers=1 --timeout=0`. `--slow-mo` defaults to `1000` (it still needs the [Slow Motion](#slow-motion) config snippet).
+- `--test-delay=<ms>` pauses after each test.
+- Opens the viewer at `https://<DDEV_SITENAME>.ddev.site:9326`. It keeps showing the last frame until you press Ctrl+C.
+
+The live view comes from a fixture the add-on installs at `.ddev/playwright/follow-fixture.cjs`. Use it in your tests (or your shared fixtures file):
+
+```ts
+import { test as base, expect } from '@playwright/test';
+import { withFollowAlong } from '../.ddev/playwright/follow-fixture.cjs'; // path relative to this file
+
+export const test = withFollowAlong(base);
+```
+
+The fixture does nothing outside `ddev playwright follow`, so normal test runs are unaffected. The live view needs Playwright **1.59 or newer** (`page.screencast`). With older versions the tests still run paced, but without a picture.
 
 ## Accessing Your Web Application from Tests
 
@@ -173,6 +200,8 @@ The image version **must match** your installed `@playwright/test` version. Chec
 | 8078 | HTTPS | Playwright UI mode |
 | 9323 | HTTP | HTML test reports |
 | 9324 | HTTPS | HTML test reports |
+| 9325 | HTTP | Follow-along viewer |
+| 9326 | HTTPS | Follow-along viewer |
 
 These ports appear automatically in `ddev describe`.
 

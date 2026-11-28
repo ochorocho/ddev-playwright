@@ -3,7 +3,7 @@
 
 ## Description: Run Playwright commands in an isolated Playwright container
 ## Usage: playwright [command] [options]
-## Example: ddev playwright test\nddev playwright test --project=chromium\nddev playwright browser\nddev playwright --version
+## Example: ddev playwright test\nddev playwright test --project=chromium\nddev playwright browser\nddev playwright follow -g @demo\nddev playwright --version
 
 set -eo pipefail
 
@@ -22,6 +22,7 @@ fi
 ARGS=()
 CUSTOM_DIR=""
 SLOW_MO=""
+TEST_DELAY=""
 for arg in "$@"; do
     case "$arg" in
         --dir=*)
@@ -29,6 +30,9 @@ for arg in "$@"; do
             ;;
         --slow-mo=*)
             SLOW_MO="${arg#--slow-mo=}"
+            ;;
+        --test-delay=*)
+            TEST_DELAY="${arg#--test-delay=}"
             ;;
         *)
             ARGS+=("$arg")
@@ -43,8 +47,12 @@ if [ -n "${SLOW_MO}" ] && ! [[ "${SLOW_MO}" =~ ^[0-9]+$ ]]; then
     echo -e "\033[0;31mError:\033[0m --slow-mo expects a non-negative integer (milliseconds), got '${SLOW_MO}'."
     exit 1
 fi
+if [ -n "${TEST_DELAY}" ] && ! [[ "${TEST_DELAY}" =~ ^[0-9]+$ ]]; then
+    echo -e "\033[0;31mError:\033[0m --test-delay expects a non-negative integer (milliseconds), got '${TEST_DELAY}'."
+    exit 1
+fi
 # `ddev exec` has no -e flag, so set the variable via env(1) inside the container
-ENV_PREFIX=(env "PLAYWRIGHT_SLOWMO=${SLOW_MO}")
+ENV_PREFIX=(env "PLAYWRIGHT_SLOWMO=${SLOW_MO}" "PLAYWRIGHT_TEST_DELAY=${TEST_DELAY}")
 
 CMD="${1:-}"
 
@@ -77,6 +85,15 @@ get_report_port() {
         echo "9323"
     else
         echo "9324"
+    fi
+}
+
+# Get the follow-along viewer port based on protocol
+get_follow_port() {
+    if [ "${DDEV_PRIMARY_URL%://*}" = "http" ] || [ -n "${GITPOD_WORKSPACE_ID:-}" ] || [ "${CODESPACES:-}" = "true" ]; then
+        echo "9325"
+    else
+        echo "9326"
     fi
 }
 
@@ -165,6 +182,66 @@ show_report() {
     wait $!
 }
 
+FOLLOW_VIEWER="/mnt/ddev_config/playwright/follow-viewer.cjs"
+
+stop_follow_viewer() {
+    ddev exec -s playwright bash -c "pkill -f 'follow-viewer.cjs' 2>/dev/null; exit 0" 2>/dev/null || true
+}
+
+cleanup_follow() {
+    echo ""
+    stop_follow_viewer
+    exit 0
+}
+
+# Run tests one by one with a live viewer (see .ddev/playwright/follow-fixture.cjs)
+follow_tests() {
+    check_playwright_installed
+
+    local follow_port interactive=false status=0
+    follow_port=$(get_follow_port)
+    [ -t 0 ] && [ -t 1 ] && interactive=true
+
+    stop_follow_viewer
+    trap cleanup_follow INT TERM
+    ddev exec -s playwright bash -c "setsid node ${FOLLOW_VIEWER} > /tmp/follow-viewer.log 2>&1 < /dev/null &"
+
+    local attempts=0
+    until ddev exec -s playwright curl -sf -o /dev/null http://localhost:9325/status 2>/dev/null; do
+        attempts=$((attempts + 1))
+        if [ "${attempts}" -ge 10 ]; then
+            echo -e "${RED}Error:${NC} follow-along viewer did not start. Log:"
+            ddev exec -s playwright cat /tmp/follow-viewer.log || true
+            exit 1
+        fi
+        sleep 1
+    done
+
+    echo -e "${GREEN}Follow along at:${NC}"
+    echo "  ${DDEV_PRIMARY_URL}:${follow_port}"
+    echo ""
+    if [ "${interactive}" = true ]; then
+        ddev launch ":${follow_port}"
+        # Give the browser a moment to connect before the first test starts
+        sleep 2
+    fi
+
+    # Defaults for following along: 1s per action, one test at a time, no timeout
+    ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright \
+        env "PLAYWRIGHT_SLOWMO=${SLOW_MO:-1000}" "PLAYWRIGHT_TEST_DELAY=${TEST_DELAY}" PLAYWRIGHT_FOLLOW=1 \
+        npx playwright test --workers=1 --timeout=0 "$@" || status=$?
+
+    echo ""
+    echo "Viewer received $(ddev exec -s playwright curl -s http://localhost:9325/status | sed -E 's/.*"frames":([0-9]+).*/\1/') frames."
+
+    if [ "${interactive}" = true ]; then
+        echo "Tests finished. The viewer keeps the last frame. Press Ctrl+C to stop."
+        while true; do sleep 1; done
+    fi
+    stop_follow_viewer
+    exit "${status}"
+}
+
 # Show help text
 show_help() {
     echo -e "${BOLD}Playwright for DDEV${NC}"
@@ -174,6 +251,7 @@ show_help() {
     echo "  ddev playwright test [options]         Run Playwright tests"
     echo "  ddev playwright browser                Launch Playwright UI mode in your browser"
     echo "  ddev playwright show-report            Open the last HTML test report"
+    echo "  ddev playwright follow [test options]  Run tests one by one with a live view"
     echo "  ddev playwright --version              Show Playwright version"
     echo "  ddev playwright install                Install browsers (usually not needed)"
     echo ""
@@ -181,6 +259,7 @@ show_help() {
     echo "  --dir=<path>    Override the Playwright working directory for this command."
     echo "                  Path is relative to the project root (e.g., --dir=test/E2E)."
     echo "  --slow-mo=<ms>  Slow down each Playwright operation (see Configuration below)."
+    echo "  --test-delay=<ms>  Pause after each test (follow mode, needs the follow fixture)."
     echo ""
     echo -e "${BOLD}Examples:${NC}"
     echo "  ddev playwright test                             Run all tests headlessly"
@@ -193,10 +272,16 @@ show_help() {
     echo "  ddev playwright test --slow-mo=500               Delay each action by 500ms"
     echo "  ddev playwright browser                          Start interactive UI mode"
     echo "  ddev playwright show-report                      View last test report"
+    echo "  ddev playwright follow -g @demo                  Watch @demo tests live (1s per action)"
+    echo "  ddev playwright --slow-mo=500 --test-delay=3000 follow tests/login.spec.ts"
     echo ""
     echo -e "${BOLD}Configuration:${NC}"
     echo "  --slow-mo sets PLAYWRIGHT_SLOWMO in the container. Add to playwright.config.ts:"
     echo "    use: { launchOptions: { slowMo: Number(process.env.PLAYWRIGHT_SLOWMO ?? 0) } }"
+    echo ""
+    echo "  follow streams the browser live. Use the add-on's fixture in your tests:"
+    echo "    import { withFollowAlong } from '<path>/.ddev/playwright/follow-fixture.cjs';"
+    echo "    export const test = withFollowAlong(base);"
     echo ""
     echo "  Set test directory (if Playwright is not in project root):"
     echo "    ddev dotenv set .ddev/.env.playwright --playwright-test-dir=\"test/Playwright\""
@@ -218,6 +303,10 @@ case "${CMD}" in
         ;;
     show-report)
         show_report
+        ;;
+    follow)
+        shift
+        follow_tests "$@"
         ;;
     --help|-h|"")
         show_help

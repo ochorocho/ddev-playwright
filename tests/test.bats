@@ -233,6 +233,48 @@ use_subdir_fixture() {
   assert_output --partial "SLOWMO=50"
 }
 
+@test "follow runs tests one by one with a live viewer" {
+  set -eu -o pipefail
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+  run ddev exec -s playwright npm install
+  assert_success
+  assert_file_exist "${TESTDIR}/.ddev/playwright/follow-fixture.cjs"
+  cp "${DIR}/tests/testdata-follow/follow.spec.ts" "${TESTDIR}/tests/"
+
+  run ddev playwright --test-delay=abc follow
+  assert_failure
+  assert_output --partial "--test-delay expects a non-negative integer"
+
+  echo "# follow streams frames and waits --test-delay between tests" >&3
+  run ddev playwright --slow-mo=10 --test-delay=1500 follow -g "follow "
+  assert_success
+  assert_output --partial "2 passed"
+  assert_output --regexp "Viewer received [1-9][0-9]* frames"
+
+  echo "# viewer is stopped after a non-interactive run" >&3
+  run ddev exec -s playwright curl -sf http://localhost:9325/status
+  assert_failure
+
+  echo "# Without follow, the fixture is inert (no viewer needed)" >&3
+  run ddev playwright test -g "follow "
+  assert_success
+  refute_output --partial "[follow-along]"
+
+  run ddev describe
+  assert_output --partial "playwright:9325"
+
+  run ddev playwright --help
+  assert_output --partial "ddev playwright follow"
+
+  run ddev add-on remove playwright
+  assert_success
+  assert_file_not_exist "${TESTDIR}/.ddev/playwright/follow-viewer.cjs"
+  assert_file_not_exist "${TESTDIR}/.ddev/playwright/follow-fixture.cjs"
+}
+
 # bats test_tags=release
 @test "install from release" {
   set -eu -o pipefail
