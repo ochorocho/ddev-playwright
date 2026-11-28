@@ -86,29 +86,76 @@ The report is accessible at `https://<DDEV_SITENAME>.ddev.site:9324` (shown in `
 
 ### Follow-Along Mode
 
-`ddev playwright follow` runs the selected tests one at a time, slowly, and streams the browser to a live viewer page. You can watch a demo, an onboarding walkthrough or a failing flow as it happens. Each action highlights its target element and shows its name (for example "Click").
+`ddev playwright follow` runs the selected tests one at a time, slowly, and streams the browser to a live viewer page in your own browser. You can watch a demo, an onboarding walkthrough or a failing flow as it happens. Each action highlights its target element and shows its name (for example "Fill" or "Click"). The viewer's header shows the current test, its project and its result.
+
+Everything runs inside the Playwright container: no VNC, and nothing to install on your machine.
+
+#### Setup (once per project)
+
+1. Read `PLAYWRIGHT_SLOWMO` in `playwright.config.ts` (see [Slow Motion](#slow-motion)):
+
+   ```ts
+   use: {
+     launchOptions: { slowMo: Number(process.env.PLAYWRIGHT_SLOWMO ?? 0) },
+   },
+   ```
+
+2. Wrap your `test` with the fixture the add-on installs at `.ddev/playwright/follow-fixture.cjs`. Do this in each spec, or once in your shared fixtures file:
+
+   ```ts
+   import { test as base, expect } from '@playwright/test';
+   import { withFollowAlong } from '../.ddev/playwright/follow-fixture.cjs'; // path relative to this file
+
+   export const test = withFollowAlong(base);
+   ```
+
+   If you already extend `test`, wrap the base first: `withFollowAlong(base).extend({ … })`.
+
+The fixture does nothing outside `ddev playwright follow`, so normal test runs are unaffected. Tests that don't use the wrapped `test` still run paced, but they don't appear in the viewer.
+
+#### Usage
 
 ```bash
-ddev playwright follow -g @demo                                # tests tagged @demo, 1s per action
-ddev playwright follow tests/checkout.spec.ts:12               # a single test
-ddev playwright --slow-mo=500 --test-delay=3000 follow -g login  # 0.5s per action, 3s pause between tests
+ddev playwright follow [options] [test filters and npx playwright test options]
 ```
 
-- Selects tests with any `npx playwright test` option (files, `file:line`, `-g`, `--project`, …).
-- Always runs with `--workers=1 --timeout=0`. `--slow-mo` defaults to `1000` (it still needs the [Slow Motion](#slow-motion) config snippet).
-- `--test-delay=<ms>` pauses after each test.
-- Opens the viewer at `https://<DDEV_SITENAME>.ddev.site:9326`. It keeps showing the last frame until you press Ctrl+C.
+| Example | What it does |
+|---------|--------------|
+| `ddev playwright follow` | All tests, one by one, 1s per action |
+| `ddev playwright follow -g @demo` | Only tests tagged `@demo` |
+| `ddev playwright follow tests/checkout.spec.ts:12` | A single test (`file:line`) |
+| `ddev playwright follow --project=chromium -g login` | Filter by project and title |
+| `ddev playwright follow -c playwright.demo.config.ts` | Use another config file |
+| `ddev playwright --slow-mo=500 follow` | 0.5s per action instead of 1s |
+| `ddev playwright --test-delay=3000 follow` | 3s pause after each test |
+| `ddev playwright --dir=test/E2E follow` | Run from another Playwright directory |
 
-The live view comes from a fixture the add-on installs at `.ddev/playwright/follow-fixture.cjs`. Use it in your tests (or your shared fixtures file):
+#### Options
 
-```ts
-import { test as base, expect } from '@playwright/test';
-import { withFollowAlong } from '../.ddev/playwright/follow-fixture.cjs'; // path relative to this file
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--slow-mo=<ms>` | `1000` | Delay before each browser action. Needs the config snippet from setup step 1. `--slow-mo=0` turns it off. |
+| `--test-delay=<ms>` | `0` | Pause after each test, so viewers can look at the end state. Needs the fixture. |
+| `--dir=<path>` | `PLAYWRIGHT_TEST_DIR` or project root | Playwright working directory, relative to the project root. |
+| anything else | – | Passed through to `npx playwright test` (files, `file:line`, `-g`, `--grep-invert`, `--project`, `-c`, `--last-failed`, …). |
 
-export const test = withFollowAlong(base);
-```
+The add-on's own options (`--slow-mo`, `--test-delay`, `--dir`) can go before or after `follow`. Follow mode always adds `--workers=1` (one test at a time) and `--timeout=0`, because slowed-down tests would otherwise hit the test timeout. `expect` timeouts are not changed.
 
-The fixture does nothing outside `ddev playwright follow`, so normal test runs are unaffected. The live view needs Playwright **1.59 or newer** (`page.screencast`). With older versions the tests still run paced, but without a picture.
+#### What happens when you run it
+
+1. A viewer server starts in the Playwright container. Any viewer left over from an earlier run is stopped first.
+2. The viewer opens in your browser at `https://<DDEV_SITENAME>.ddev.site:9326` (HTTP: port `9325`).
+3. The tests run, and the browser streams to the viewer live.
+4. At the end the terminal prints how many frames the viewer received. The viewer keeps showing the last frame until you press **Ctrl+C**, which stops it.
+
+Without a terminal (CI, scripts) no browser is opened and the viewer stops as soon as the tests finish. The command exits with Playwright's exit code.
+
+#### Notes
+
+- The live view needs Playwright **1.59 or newer** (`page.screencast`). With older versions the tests still run paced, and the fixture prints a one-line warning.
+- The action highlights are drawn into the page itself. Screenshots or visual comparisons taken during a follow run can include them, so don't record reference images in follow mode.
+- Only one follow run per project can run at a time. A second run stops the first one's viewer.
+- If you see `follow-along viewer did not start`, check `ddev logs -s playwright` and `ddev exec -s playwright cat /tmp/follow-viewer.log`. Also make sure the add-on is up to date (`ddev add-on get ochorocho/ddev-playwright && ddev restart`).
 
 ## Accessing Your Web Application from Tests
 
