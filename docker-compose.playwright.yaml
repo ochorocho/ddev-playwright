@@ -3,7 +3,7 @@ services:
   playwright:
     container_name: ddev-${DDEV_SITENAME}-playwright
     hostname: ${DDEV_SITENAME}-playwright
-    image: ${PLAYWRIGHT_DOCKER_IMAGE:-mcr.microsoft.com/playwright:v1.59.1-noble}
+    image: ${PLAYWRIGHT_DOCKER_IMAGE:-mcr.microsoft.com/playwright:v1.65.1-noble}
     working_dir: /var/www/html/${PLAYWRIGHT_TEST_DIR:-.}
     # Reaps orphaned processes (viewer, killed browsers) and stops the container promptly on SIGTERM
     init: true
