@@ -48,6 +48,7 @@ If you use a different version, update the Docker image accordingly (see [Config
 | `ddev playwright browser` | Launch the interactive Playwright UI mode |
 | `ddev playwright show-report` | Open the last HTML test report in your browser |
 | `ddev playwright follow [test options]` | Run tests one by one and watch them live (see [Follow-Along Mode](#follow-along-mode)) |
+| `ddev playwright popcorn [test options]` | Alias for `follow` |
 | `ddev playwright --version` | Show the installed Playwright version |
 | `ddev playwright install` | Install browser binaries (usually not needed) |
 | `ddev playwright --dir=<path> test` | Run tests from a different directory |
@@ -124,6 +125,8 @@ The fixture does nothing outside `ddev playwright follow`, so normal test runs a
 ```bash
 ddev playwright follow [options] [test filters and npx playwright test options]
 ```
+
+`ddev playwright popcorn` is an alias for `follow`, named after the [@ochorocho/playwright-popcorn](https://github.com/ochorocho/playwright-popcorn) package that runs it.
 
 | Example | What it does |
 |---------|--------------|

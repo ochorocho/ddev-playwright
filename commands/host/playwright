@@ -284,6 +284,7 @@ show_help() {
     echo "  ddev playwright browser                Launch Playwright UI mode in your browser"
     echo "  ddev playwright show-report            Open the last HTML test report"
     echo "  ddev playwright follow [test options]  Pick and run tests one by one with a live view"
+    echo "  ddev playwright popcorn [test options] Alias for follow"
     echo "  ddev playwright --version              Show Playwright version"
     echo "  ddev playwright install                Install browsers (usually not needed)"
     echo ""
@@ -341,7 +342,7 @@ case "${CMD}" in
     show-report)
         show_report
         ;;
-    follow)
+    follow|popcorn)
         shift
         follow_tests "$@"
         ;;
