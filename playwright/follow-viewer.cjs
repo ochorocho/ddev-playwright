@@ -4,7 +4,7 @@
 //
 //   GET  /        viewer page (follow-viewer.html)
 //   GET  /stream  MJPEG stream of the latest frames
-//   GET  /events  Server-Sent Events: current test, run state, test results
+//   GET  /events  Server-Sent Events: current test, run state, test results, run output
 //   GET  /status  JSON { frames, status, running, exitCode } (used by tests)
 //   GET  /tests   JSON list of the tests (`playwright test --list`)
 //   POST /run     JSON { tests?: [key], project? }: run tests (all without `tests`)
@@ -25,6 +25,7 @@ const { spawn } = require('node:child_process');
 const PORT = Number(process.env.PLAYWRIGHT_FOLLOW_PORT || 9325);
 const BOUNDARY = 'followframe';
 const PAGE = fs.readFileSync(path.join(__dirname, 'follow-viewer.html'));
+const OUTPUT_LIMIT = 256 * 1024;
 const TEST_LIST_FILE = path.join(os.tmpdir(), 'follow-test-list.txt');
 const BASE_ARGS = Buffer.from(process.env.PLAYWRIGHT_FOLLOW_ARGS || '', 'base64')
   .toString('utf8').split('\0').filter((a) => a !== '');
@@ -36,6 +37,7 @@ let results = {};
 let run = null; // { child } while a run started from the viewer is active
 let exitCode = null;
 let tests = new Map(); // key -> { file, titles }, from the last listing
+let output = ''; // output of the current run, shown in the viewer
 const streamClients = new Set();
 const eventClients = new Set();
 
@@ -69,6 +71,14 @@ function broadcast(event, data) {
 }
 
 const runState = () => ({ running: run !== null, exitCode });
+
+// Run output goes to the log (shown by `ddev playwright follow`) and to the viewer
+function emitOutput(chunk) {
+  const text = String(chunk);
+  process.stdout.write(text);
+  output = (output + text).slice(-OUTPUT_LIMIT);
+  broadcast('output', text);
+}
 
 // Same key as follow-fixture.cjs: project + absolute file + titles below the file.
 const testKey = (project, absFile, titles) => `${project}|${absFile}|${titles.join(' › ')}`;
@@ -138,13 +148,19 @@ function startRun({ tests: keys, project }) {
     args.push(`--test-list=${TEST_LIST_FILE}`);
   }
 
-  console.log(`\n$ npx ${args.join(' ')}`);
+  output = '';
+  broadcast('output-all', output);
+  emitOutput(`$ npx ${args.join(' ')}\n`);
   // Own process group, so /stop reaches Playwright and its workers
   const child = spawn('npx', args, {
     env: { ...process.env, PLAYWRIGHT_FOLLOW: '1' },
-    stdio: ['ignore', 'inherit', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   });
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.setEncoding('utf8'); // never split a multi-byte character
+    stream.on('data', emitOutput);
+  }
   run = { child };
   exitCode = null;
   results = {};
@@ -152,7 +168,7 @@ function startRun({ tests: keys, project }) {
   child.on('close', (code, signal) => {
     run = null;
     exitCode = code === null ? signal : code;
-    console.log(`Run finished (${exitCode}).`);
+    emitOutput(`Run finished (exit ${exitCode}).\n\n`);
     broadcast('run', runState());
   });
 }
@@ -255,6 +271,7 @@ const server = http.createServer(async (req, res) => {
       res.write(`event: status\ndata: ${JSON.stringify(status)}\n\n`);
       res.write(`event: run\ndata: ${JSON.stringify(runState())}\n\n`);
       res.write(`event: results\ndata: ${JSON.stringify(results)}\n\n`);
+      res.write(`event: output-all\ndata: ${JSON.stringify(output)}\n\n`);
       req.on('close', () => eventClients.delete(res));
       return;
     default:

@@ -61,6 +61,15 @@
   #runstate { margin-left: auto; color: var(--muted); }
   main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; min-height: 0; }
   main img { max-width: 100%; max-height: 100%; box-shadow: 0 4px 24px #0008; background: #fff; }
+
+  #output { flex: none; border-top: 1px solid var(--line); background: var(--panel); }
+  #output summary { display: flex; gap: 12px; padding: 6px 16px; cursor: pointer; user-select: none; }
+  #output summary b { font-weight: 600; }
+  #lastLine { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; font-family: ui-monospace, monospace; font-size: 12px; }
+  #output[open] #lastLine { visibility: hidden; }
+  #log { margin: 0; height: 35vh; overflow: auto; padding: 8px 16px; border-top: 1px solid var(--line);
+    font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; }
 </style>
 </head>
 <body>
@@ -81,6 +90,7 @@
 <section>
   <header><strong>Playwright</strong><span id="title"></span><span id="step"></span><span id="runstate"></span></header>
   <main><img src="/stream" alt="Live browser view"></main>
+  <details id="output"><summary><b>Output</b><span id="lastLine"></span></summary><pre id="log"></pre></details>
 </section>
 <script>
   const $ = (id) => document.getElementById(id);
@@ -214,7 +224,28 @@
   $('runSelected').addEventListener('click', () => startRun([...state.selected]));
   $('stop').addEventListener('click', () => fetch('/stop', { method: 'POST' }));
 
+  // Run output (any reporter, also tests without the fixture)
+  const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+  function showOutput(text, replace) {
+    const log = $('log');
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+    text = text.replace(ANSI, '');
+    if (replace) log.textContent = text;
+    else log.append(text);
+    if (log.textContent.length > 300000) log.textContent = log.textContent.slice(-256000);
+    if (atBottom) log.scrollTop = log.scrollHeight;
+    const last = text.split('\n').map((l) => l.trim()).filter(Boolean).pop();
+    if (last !== undefined || replace) $('lastLine').textContent = last || '';
+  }
+  $('output').open = localStorage.getItem('follow-output-open') === '1';
+  $('output').addEventListener('toggle', () => {
+    localStorage.setItem('follow-output-open', $('output').open ? '1' : '0');
+    if ($('output').open) $('log').scrollTop = $('log').scrollHeight;
+  });
+
   const es = new EventSource('/events');
+  es.addEventListener('output-all', (e) => showOutput(JSON.parse(e.data), true));
+  es.addEventListener('output', (e) => showOutput(JSON.parse(e.data), false));
   es.addEventListener('status', (e) => {
     const s = JSON.parse(e.data);
     $('title').textContent = s.title || '';
