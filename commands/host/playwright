@@ -185,7 +185,7 @@ show_report() {
 FOLLOW_VIEWER="/mnt/ddev_config/playwright/follow-viewer.cjs"
 
 stop_follow_viewer() {
-    ddev exec -s playwright bash -c "pkill -f 'follow-viewer.cjs' 2>/dev/null; exit 0" 2>/dev/null || true
+    ddev exec -s playwright bash -c "pkill -f '^node .*follow-viewer.cjs' 2>/dev/null; exit 0" 2>/dev/null || true
 }
 
 cleanup_follow() {
@@ -204,7 +204,8 @@ follow_tests() {
 
     stop_follow_viewer
     trap cleanup_follow INT TERM
-    ddev exec -s playwright bash -c "setsid node ${FOLLOW_VIEWER} > /tmp/follow-viewer.log 2>&1 < /dev/null &"
+    # stdin from /dev/null: with a TTY, ddev exec allocates one and the viewer dies when the exec ends
+    ddev exec -s playwright bash -c "setsid node ${FOLLOW_VIEWER} > /tmp/follow-viewer.log 2>&1 < /dev/null &" < /dev/null
 
     local attempts=0
     until ddev exec -s playwright curl -sf -o /dev/null http://localhost:9325/status 2>/dev/null; do
