@@ -233,6 +233,53 @@ use_subdir_fixture() {
   assert_output --partial "SLOWMO=50"
 }
 
+@test "arguments reach playwright unchanged" {
+  set -eu -o pipefail
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+  run ddev exec -s playwright npm install
+  assert_success
+  cp "${DIR}/tests/testdata-quoting/quoting.spec.ts" "${TESTDIR}/tests/"
+
+  echo "# exec-with-args.sh delivers the exact argv, also with no arguments at all" >&3
+  # The format travels encoded too: ddev exec would mangle it like any other argument
+  local encoded
+  encoded=$(printf '%s\0' '<%s>\n' "A2|B6" "C10 " "it's (x)" | base64 | tr -d '\n')
+  run ddev exec -s playwright env "PLAYWRIGHT_ARGS_B64=${encoded}" bash /mnt/ddev_config/playwright/exec-with-args.sh printf
+  assert_success
+  assert_output "<A2|B6>
+<C10 >
+<it's (x)>"
+  run ddev exec -s playwright bash /mnt/ddev_config/playwright/exec-with-args.sh echo only
+  assert_success
+  assert_output "only"
+
+  echo "# -g with |, a trailing space, a quote and parentheses" >&3
+  run ddev playwright test --list -g "A2|B6"
+  assert_success
+  assert_output --partial "A2 alpha"
+  assert_output --partial "B6 beta"
+  assert_output --partial "Total: 2 tests"
+  run ddev playwright test --list -g "C10 "
+  assert_success
+  assert_output --partial "C10 gamma"
+  assert_output --partial "Total: 1 test "
+  run ddev playwright test --list -g "it's (x)"
+  assert_success
+  assert_output --partial "Total: 1 test "
+
+  echo "# a failing test still fails the command" >&3
+  run ddev playwright test -g "always fails"
+  assert_failure
+  assert_output --partial "1 failed"
+
+  run ddev playwright --version
+  assert_success
+  assert_output --partial "Version"
+}
+
 # POPCORN_PACKAGE: npm package spec or a local `npm pack` tarball of @ochorocho/playwright-popcorn
 @test "follow runs tests one by one with a live viewer" {
   set -eu -o pipefail

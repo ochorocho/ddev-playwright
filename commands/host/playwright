@@ -54,6 +54,18 @@ fi
 # `ddev exec` has no -e flag, so set the variable via env(1) inside the container
 ENV_PREFIX=(env "PLAYWRIGHT_SLOWMO=${SLOW_MO}" "PLAYWRIGHT_TEST_DELAY=${TEST_DELAY}")
 
+# `ddev exec` re-quotes its arguments and breaks those with spaces, quotes, `|`
+# or parentheses. User arguments therefore travel base64-encoded in
+# PLAYWRIGHT_ARGS_B64; exec-with-args.sh decodes them and runs "$@" plus them.
+EXEC_WITH_ARGS="/mnt/ddev_config/playwright/exec-with-args.sh"
+
+# Prints the arguments NUL-separated and base64-encoded (nothing without arguments)
+encode_args() {
+    if [ $# -gt 0 ]; then
+        printf '%s\0' "$@" | base64 | tr -d '\n'
+    fi
+}
+
 CMD="${1:-}"
 
 # Resolve the Playwright working directory inside the container
@@ -182,9 +194,6 @@ show_report() {
     wait $!
 }
 
-# Runs "$@" plus the arguments from PLAYWRIGHT_ARGS_B64 in the container (see the script)
-EXEC_WITH_ARGS="/mnt/ddev_config/playwright/exec-with-args.sh"
-
 stop_follow_viewer() {
     ddev exec -s playwright bash -c "pkill -INT -f '^node .*playwright-popcorn' 2>/dev/null; exit 0" 2>/dev/null || true
 }
@@ -215,13 +224,9 @@ follow_tests() {
     check_playwright_installed
     check_popcorn_installed
 
-    local follow_port follow_args="" pid attempts=0
+    local follow_port pid attempts=0
     follow_port=$(get_follow_port)
-    # NUL-separated and base64-encoded, so the arguments survive `ddev exec` unchanged
-    if [ $# -gt 0 ]; then
-        follow_args=$(printf '%s\0' "$@" | base64 | tr -d '\n')
-    fi
-    local popcorn=(env "PLAYWRIGHT_ARGS_B64=${follow_args}" bash "${EXEC_WITH_ARGS}"
+    local popcorn=(env "PLAYWRIGHT_ARGS_B64=$(encode_args "$@")" bash "${EXEC_WITH_ARGS}"
         npx playwright-popcorn --host=0.0.0.0 --port=9325 "--slow-mo=${SLOW_MO:-1000}" "--test-delay=${TEST_DELAY:-0}")
 
     stop_follow_viewer
@@ -331,8 +336,9 @@ case "${CMD}" in
         ;;
     *)
         check_playwright_installed
-        # Pass all arguments through to npx playwright in the container
+        # Pass all arguments through to npx playwright in the container, unchanged
         # ddev exec -d sets working directory (not detached mode)
-        ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright "${ENV_PREFIX[@]}" npx playwright "$@"
+        ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright "${ENV_PREFIX[@]}" "PLAYWRIGHT_ARGS_B64=$(encode_args "$@")" \
+            bash "${EXEC_WITH_ARGS}" npx playwright
         ;;
 esac
