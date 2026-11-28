@@ -326,7 +326,7 @@ show_help() {
     echo "    ddev restart"
     echo ""
     echo "  Change Docker image version:"
-    echo "    ddev dotenv set .ddev/.env.playwright --playwright-docker-image=\"mcr.microsoft.com/playwright:v1.50.0-noble\""
+    echo "    ddev dotenv set .ddev/.env.playwright --playwright-docker-image=\"mcr.microsoft.com/playwright:v<VERSION>-noble\""
     echo "    ddev restart"
     echo ""
     echo -e "${BOLD}Service Info:${NC}"

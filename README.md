@@ -31,7 +31,7 @@ Your project must have `@playwright/test` installed as an npm dependency:
 npm install -D @playwright/test
 ```
 
-The version of `@playwright/test` in your `package.json` **must match** the Docker image version. The default Docker image is `mcr.microsoft.com/playwright:v1.50.0-noble`, which matches `@playwright/test@1.50.0`.
+The version of `@playwright/test` in your `package.json` **must match** the Docker image version. The default Docker image is `mcr.microsoft.com/playwright:v1.65.1-noble`, which matches `@playwright/test@1.65.1`.
 
 If you use a different version, update the Docker image accordingly (see [Configuration](#configuration)).
 
@@ -255,10 +255,10 @@ The `--dir` flag takes priority over the `PLAYWRIGHT_TEST_DIR` setting in `.env.
 
 ### Docker Image Version
 
-The default image is `mcr.microsoft.com/playwright:v1.50.0-noble`. To use a different version:
+The default image is `mcr.microsoft.com/playwright:v1.65.1-noble`. To use a different version:
 
 ```bash
-ddev dotenv set .ddev/.env.playwright --playwright-docker-image="mcr.microsoft.com/playwright:v1.50.0-noble"
+ddev dotenv set .ddev/.env.playwright --playwright-docker-image="mcr.microsoft.com/playwright:v<VERSION>-noble"
 ddev restart
 ```
 
