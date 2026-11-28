@@ -127,8 +127,12 @@ check_playwright_installed() {
 }
 
 # Under rootless Docker only root in the container maps to the owner of the
-# project files; any other container user gets EACCES on test-results/.
+# project files; any other container user gets EACCES on test-results/, or
+# cannot even read the project. Runs before check_playwright_installed, which
+# would otherwise report a project it cannot read as "not installed".
 check_project_writable() {
+    # A directory missing on the host is a wrong --dir, not a permission problem
+    [ -d "${DDEV_APPROOT}${PLAYWRIGHT_WORK_DIR#/var/www/html}" ] || return 0
     if ! ddev exec -s playwright test -w "${PLAYWRIGHT_WORK_DIR}" 2>/dev/null; then
         echo -e "${RED}Error:${NC} the Playwright container (user $(ddev exec -s playwright id -u 2>/dev/null)) cannot write to ${PLAYWRIGHT_WORK_DIR}."
         echo ""
@@ -148,8 +152,8 @@ cleanup_ui() {
 
 # Launch Playwright UI mode in the browser (foreground, Ctrl+C to stop)
 launch_ui_mode() {
-    check_playwright_installed
     check_project_writable
+    check_playwright_installed
 
     local ui_port
     ui_port=$(get_ui_port)
@@ -235,8 +239,8 @@ check_popcorn_installed() {
 # Run tests one by one with a live viewer (@ochorocho/playwright-popcorn).
 # In a terminal the viewer runs the tests picked in its sidebar; otherwise the tests run once.
 follow_tests() {
-    check_playwright_installed
     check_project_writable
+    check_playwright_installed
     check_popcorn_installed
 
     local follow_port pid attempts=0
@@ -354,8 +358,8 @@ case "${CMD}" in
         exit 1
         ;;
     *)
-        check_playwright_installed
         check_project_writable
+        check_playwright_installed
         # Pass all arguments through to npx playwright in the container, unchanged
         # ddev exec -d sets working directory (not detached mode)
         ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright "${ENV_PREFIX[@]}" "PLAYWRIGHT_ARGS_B64=$(encode_args "$@")" \
