@@ -249,7 +249,7 @@ use_subdir_fixture() {
   assert_failure
   assert_output --partial "follow needs @ochorocho/playwright-popcorn"
 
-  local package="${POPCORN_PACKAGE:-@ochorocho/playwright-popcorn}"
+  local package="${POPCORN_PACKAGE:-@ochorocho/playwright-popcorn@0.0.4}"
   if [ -f "${package}" ]; then
     cp "${package}" "${TESTDIR}/popcorn.tgz"
     package=./popcorn.tgz
