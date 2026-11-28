@@ -258,6 +258,27 @@ use_subdir_fixture() {
   run ddev exec -s playwright curl -sf http://localhost:9325/status
   assert_failure
 
+  echo "# the viewer lists the tests and runs a single one" >&3
+  ddev exec -s playwright bash -c "setsid node /mnt/ddev_config/playwright/follow-viewer.cjs > /tmp/follow-viewer.log 2>&1 < /dev/null &" < /dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do ddev exec -s playwright curl -sf -o /dev/null localhost:9325/status && break; sleep 1; done
+  run ddev exec -s playwright curl -sf localhost:9325/tests
+  assert_success
+  assert_output --partial '"follow first"'
+  key=$(echo "${output}" | node -e 'const { tests } = JSON.parse(require("fs").readFileSync(0)); console.log(tests.find((t) => t.titles.at(-1) === "follow first").key)')
+  printf '{"tests":["%s"]}' "${key}" > "${TESTDIR}/.ddev/run-one.json"
+  run ddev exec -s playwright curl -sf -X POST --data-binary @/mnt/ddev_config/run-one.json localhost:9325/run
+  assert_success
+  for _ in $(seq 60); do
+    ddev exec -s playwright curl -s localhost:9325/status | grep -q '"running":false' && break
+    sleep 1
+  done
+  run ddev exec -s playwright curl -s localhost:9325/status
+  assert_output --partial '"exitCode":0'
+  assert_output --partial '"title":"follow first"'
+  run ddev exec -s playwright cat /tmp/follow-viewer.log
+  assert_output --partial "1 passed"
+  ddev exec -s playwright pkill -f follow-viewer.cjs || true
+
   echo "# Without follow, the fixture is inert (no viewer needed)" >&3
   run ddev playwright test -g "follow "
   assert_success

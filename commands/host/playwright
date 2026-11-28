@@ -185,7 +185,7 @@ show_report() {
 FOLLOW_VIEWER="/mnt/ddev_config/playwright/follow-viewer.cjs"
 
 stop_follow_viewer() {
-    ddev exec -s playwright bash -c "pkill -f '^node .*follow-viewer.cjs' 2>/dev/null; exit 0" 2>/dev/null || true
+    ddev exec -s playwright bash -c "pkill -f '^node .*follow-viewer.cjs|^tail .*follow-viewer.log' 2>/dev/null; exit 0" 2>/dev/null || true
 }
 
 cleanup_follow() {
@@ -194,18 +194,25 @@ cleanup_follow() {
     exit 0
 }
 
-# Run tests one by one with a live viewer (see .ddev/playwright/follow-fixture.cjs)
+# Run tests one by one with a live viewer (see .ddev/playwright/follow-fixture.cjs).
+# In a terminal the viewer runs the tests (picked in its sidebar); otherwise this script does.
 follow_tests() {
     check_playwright_installed
 
-    local follow_port interactive=false status=0
+    local follow_port interactive=false status=0 follow_args=""
     follow_port=$(get_follow_port)
     [ -t 0 ] && [ -t 1 ] && interactive=true
+    # NUL-separated and base64-encoded, so the arguments survive `ddev exec` unchanged
+    if [ $# -gt 0 ]; then
+        follow_args=$(printf '%s\0' "$@" | base64 | tr -d '\n')
+    fi
 
     stop_follow_viewer
     trap cleanup_follow INT TERM
     # stdin from /dev/null: with a TTY, ddev exec allocates one and the viewer dies when the exec ends
-    ddev exec -s playwright bash -c "setsid node ${FOLLOW_VIEWER} > /tmp/follow-viewer.log 2>&1 < /dev/null &" < /dev/null
+    ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright \
+        env "PLAYWRIGHT_SLOWMO=${SLOW_MO:-1000}" "PLAYWRIGHT_TEST_DELAY=${TEST_DELAY}" "PLAYWRIGHT_FOLLOW_ARGS=${follow_args}" \
+        bash -c "setsid node ${FOLLOW_VIEWER} > /tmp/follow-viewer.log 2>&1 < /dev/null &" < /dev/null
 
     local attempts=0
     until ddev exec -s playwright curl -sf -o /dev/null http://localhost:9325/status 2>/dev/null; do
@@ -221,10 +228,18 @@ follow_tests() {
     echo -e "${GREEN}Follow along at:${NC}"
     echo "  ${DDEV_PRIMARY_URL}:${follow_port}"
     echo ""
+
     if [ "${interactive}" = true ]; then
         ddev launch ":${follow_port}"
-        # Give the browser a moment to connect before the first test starts
-        sleep 2
+        if [ $# -gt 0 ]; then
+            # Give the browser a moment to connect before the first test starts
+            sleep 2
+            ddev exec -s playwright curl -sf -o /dev/null -X POST http://localhost:9325/run
+        fi
+        echo "Pick tests to run in the viewer. Their output is shown here. Press Ctrl+C to stop."
+        ddev exec -s playwright tail -n +2 -f /tmp/follow-viewer.log &
+        wait $!
+        exit 0
     fi
 
     # Defaults for following along: 1s per action, one test at a time, no timeout
@@ -234,11 +249,6 @@ follow_tests() {
 
     echo ""
     echo "Viewer received $(ddev exec -s playwright curl -s http://localhost:9325/status | sed -E 's/.*"frames":([0-9]+).*/\1/') frames."
-
-    if [ "${interactive}" = true ]; then
-        echo "Tests finished. The viewer keeps the last frame. Press Ctrl+C to stop."
-        while true; do sleep 1; done
-    fi
     stop_follow_viewer
     exit "${status}"
 }
@@ -252,7 +262,7 @@ show_help() {
     echo "  ddev playwright test [options]         Run Playwright tests"
     echo "  ddev playwright browser                Launch Playwright UI mode in your browser"
     echo "  ddev playwright show-report            Open the last HTML test report"
-    echo "  ddev playwright follow [test options]  Run tests one by one with a live view"
+    echo "  ddev playwright follow [test options]  Pick and run tests one by one with a live view"
     echo "  ddev playwright --version              Show Playwright version"
     echo "  ddev playwright install                Install browsers (usually not needed)"
     echo ""

@@ -121,7 +121,7 @@ ddev playwright follow [options] [test filters and npx playwright test options]
 
 | Example | What it does |
 |---------|--------------|
-| `ddev playwright follow` | All tests, one by one, 1s per action |
+| `ddev playwright follow` | Opens the viewer; pick the tests to run in its sidebar |
 | `ddev playwright follow -g @demo` | Only tests tagged `@demo` |
 | `ddev playwright follow tests/checkout.spec.ts:12` | A single test (`file:line`) |
 | `ddev playwright follow --project=chromium -g login` | Filter by project and title |
@@ -145,16 +145,32 @@ The add-on's own options (`--slow-mo`, `--test-delay`, `--dir`) can go before or
 
 1. A viewer server starts in the Playwright container. Any viewer left over from an earlier run is stopped first.
 2. The viewer opens in your browser at `https://<DDEV_SITENAME>.ddev.site:9326` (HTTP: port `9325`).
-3. The tests run, and the browser streams to the viewer live.
-4. At the end the terminal prints how many frames the viewer received. The viewer keeps showing the last frame until you press **Ctrl+C**, which stops it.
+3. If you passed test filters or files, those tests start right away. Without any, nothing runs until you pick tests in the viewer.
+4. The browser streams to the viewer live. The terminal shows the Playwright output of every run.
+5. **Ctrl+C** stops the viewer.
 
-Without a terminal (CI, scripts) no browser is opened and the viewer stops as soon as the tests finish. The command exits with Playwright's exit code.
+Without a terminal (CI, scripts) no browser is opened: the tests run once, the viewer stops as soon as they finish and the command exits with Playwright's exit code.
+
+#### The test sidebar
+
+The viewer lists all tests on the left, grouped by file, one row per test and project. Filters and files given on the command line narrow this list (for example `ddev playwright follow -c playwright.demo.config.ts -g @demo`).
+
+| Action | How |
+|--------|-----|
+| Run a single test | Hover over it and click **▶** |
+| Run the selected tests | Tick the tests (or a whole file) and click **Run selected** |
+| Run the filtered tests | Type in the filter box (title, file, project or `@tag`; all words must match) and click **Run filtered** or press Enter |
+| Run everything | **Run all** (with a project chosen in the dropdown: all tests of that project) |
+| Stop a run | **Stop** |
+| Pick up new or renamed tests | **↻** |
+
+Each row shows the result of its last run: running (pulsing), passed (green), failed (red), skipped (grey). Results need the fixture; tests without it run, but stay unmarked. Project dependencies (such as a `setup` project) run as usual.
 
 #### Notes
 
 - The live view needs Playwright **1.59 or newer** (`page.screencast`). With older versions the tests still run paced, and the fixture prints a one-line warning.
 - The action highlights are drawn into the page itself. Screenshots or visual comparisons taken during a follow run can include them, so don't record reference images in follow mode.
-- Only one follow run per project can run at a time. A second run stops the first one's viewer.
+- Only one follow viewer per project can run at a time. A second `ddev playwright follow` stops the first one's viewer. The viewer runs one selection at a time.
 - If you see `follow-along viewer did not start`, check `ddev logs -s playwright` and `ddev exec -s playwright cat /tmp/follow-viewer.log`. Also make sure the add-on is up to date (`ddev add-on get ochorocho/ddev-playwright && ddev restart`).
 
 ## Accessing Your Web Application from Tests

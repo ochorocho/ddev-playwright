@@ -1,0 +1,246 @@
+<!doctype html>
+<!-- #ddev-generated -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playwright follow-along</title>
+<style>
+  :root { --bg: #16181d; --panel: #1c1f26; --line: #2b2f38; --text: #e6e6e6; --muted: #9aa3b2;
+    --green: #45ba4b; --red: #e5534b; --amber: #d4a72c; --blue: #4b8fe5; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 system-ui, sans-serif; }
+  body { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; }
+  button, input, select { font: inherit; color: inherit; }
+
+  aside { display: flex; flex-direction: column; min-height: 0; height: 100vh;
+    background: var(--panel); border-right: 1px solid var(--line); }
+  .bar { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
+  .bar input[type=search] { flex: 1; min-width: 0; }
+  input[type=search], select { background: var(--bg); border: 1px solid var(--line);
+    border-radius: 4px; padding: 4px 8px; }
+  button { background: #2b2f38; border: 1px solid #3a3f4b; border-radius: 4px; padding: 4px 10px;
+    cursor: pointer; white-space: nowrap; }
+  button:hover:not(:disabled) { background: #353a45; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: #2f6b33; border-color: #3c8a41; }
+  button.primary:hover:not(:disabled) { background: #367a3b; }
+  button.danger { background: #6b2f2f; border-color: #8a3c3c; }
+  .count { padding: 6px 10px; color: var(--muted); border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 8px; }
+  #list { flex: 1; overflow: auto; padding-bottom: 12px; }
+  .errors { color: var(--red); padding: 8px 10px; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px; }
+  .empty { color: var(--muted); padding: 12px 10px; }
+
+  .file { position: sticky; top: 0; background: var(--panel); display: flex; align-items: center;
+    gap: 8px; padding: 6px 10px; font-weight: 600; border-top: 1px solid var(--line); }
+  .file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .test { display: flex; align-items: center; gap: 8px; padding: 3px 10px 3px 18px; }
+  .test:hover { background: #242832; }
+  .test .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .test .suite { color: var(--muted); }
+  .test .tag, .test .proj { color: var(--blue); font-size: 11px; }
+  .test .play { padding: 0 6px; visibility: hidden; }
+  .test:hover .play { visibility: visible; }
+  .test.current { background: #243024; }
+
+  .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #3a3f4b; }
+  .dot.queued { background: transparent; border: 1px solid var(--muted); }
+  .dot.running { background: var(--amber); animation: pulse 1s infinite; }
+  .dot.passed { background: var(--green); }
+  .dot.failed, .dot.timedOut, .dot.interrupted { background: var(--red); }
+  .dot.skipped { background: var(--muted); }
+  @keyframes pulse { 50% { opacity: .3; } }
+
+  section { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
+  header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: baseline; }
+  header strong { color: var(--green); }
+  #title { font-weight: 600; }
+  #step { color: var(--muted); }
+  #runstate { margin-left: auto; color: var(--muted); }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; min-height: 0; }
+  main img { max-width: 100%; max-height: 100%; box-shadow: 0 4px 24px #0008; background: #fff; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="bar">
+    <input id="filter" type="search" placeholder="Filter by title, file or @tag" autocomplete="off">
+    <select id="project" title="Project"><option value="">All projects</option></select>
+    <button id="reload" title="Reload the test list">↻</button>
+  </div>
+  <div class="bar">
+    <button id="runAll" class="primary">Run all</button>
+    <button id="runSelected">Run selected</button>
+    <button id="stop" class="danger" disabled>Stop</button>
+  </div>
+  <div class="count"><input id="selectVisible" type="checkbox" title="Select all shown"><span id="count">Loading tests…</span></div>
+  <div id="list"></div>
+</aside>
+<section>
+  <header><strong>Playwright</strong><span id="title"></span><span id="step"></span><span id="runstate"></span></header>
+  <main><img src="/stream" alt="Live browser view"></main>
+</section>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const state = { tests: [], results: {}, selected: new Set(), running: false, current: null };
+
+  function el(tag, props = {}, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  }
+
+  function visibleTests() {
+    const words = $('filter').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const project = $('project').value;
+    return state.tests.filter((t) => {
+      if (project && t.project !== project) return false;
+      const text = [t.file, t.project, ...t.titles, ...t.tags].join(' ').toLowerCase();
+      return words.every((w) => text.includes(w));
+    });
+  }
+
+  function checkbox(checked, indeterminate, onChange) {
+    const box = el('input', { type: 'checkbox', checked, indeterminate });
+    box.addEventListener('change', () => onChange(box.checked));
+    return box;
+  }
+
+  function setSelected(tests, on) {
+    for (const t of tests) on ? state.selected.add(t.key) : state.selected.delete(t.key);
+    render();
+  }
+
+  function render() {
+    const visible = visibleTests();
+    const filtered = $('filter').value.trim() !== '' || $('project').value !== '';
+    const list = $('list');
+    const scroll = list.scrollTop;
+    list.replaceChildren();
+
+    if (state.errors && state.errors.length) {
+      list.append(el('div', { className: 'errors', textContent: state.errors.join('\n\n') }));
+    }
+    if (!visible.length && state.tests.length) list.append(el('div', { className: 'empty', textContent: 'No test matches the filter.' }));
+
+    const byFile = new Map();
+    for (const t of visible) {
+      if (!byFile.has(t.file)) byFile.set(t.file, []);
+      byFile.get(t.file).push(t);
+    }
+    for (const [file, tests] of byFile) {
+      const n = tests.filter((t) => state.selected.has(t.key)).length;
+      list.append(el('div', { className: 'file', title: file },
+        checkbox(n === tests.length, n > 0 && n < tests.length, (on) => setSelected(tests, on)),
+        el('span', { textContent: file })));
+      for (const t of tests) {
+        const play = el('button', { className: 'play', textContent: '▶', title: 'Run this test', disabled: state.running });
+        play.addEventListener('click', () => startRun([t.key]));
+        const suites = t.titles.slice(0, -1).join(' › ');
+        const name = el('span', { className: 'name', title: `${t.titles.join(' › ')}\n${t.file}:${t.line}` },
+          suites ? el('span', { className: 'suite', textContent: `${suites} › ` }) : '',
+          t.titles[t.titles.length - 1]);
+        const row = el('div', { className: 'test' + (state.current === t.key ? ' current' : '') },
+          checkbox(state.selected.has(t.key), false, (on) => setSelected([t], on)),
+          el('span', { className: `dot ${state.results[t.key] || ''}`, title: state.results[t.key] || 'not run' }),
+          name,
+          ...t.tags.map((tag) => el('span', { className: 'tag', textContent: tag })),
+          state.projects.length > 1 ? el('span', { className: 'proj', textContent: t.project }) : '',
+          play);
+        list.append(row);
+      }
+    }
+    list.scrollTop = scroll;
+
+    const nSelected = state.selected.size;
+    const nVisibleSelected = visible.filter((t) => state.selected.has(t.key)).length;
+    $('count').textContent = `${visible.length} of ${state.tests.length} tests` + (nSelected ? ` · ${nSelected} selected` : '');
+    $('selectVisible').checked = visible.length > 0 && nVisibleSelected === visible.length;
+    $('selectVisible').indeterminate = nVisibleSelected > 0 && nVisibleSelected < visible.length;
+    $('runAll').textContent = filtered ? `Run filtered (${visible.length})` : 'Run all';
+    $('runAll').disabled = state.running || !visible.length;
+    $('runSelected').textContent = `Run selected (${nSelected})`;
+    $('runSelected').disabled = state.running || !nSelected;
+    $('stop').disabled = !state.running;
+  }
+
+  async function loadTests() {
+    $('count').textContent = 'Loading tests…';
+    const data = await (await fetch('/tests')).json();
+    state.tests = data.tests;
+    state.projects = data.projects;
+    state.errors = data.errors;
+    const known = new Set(data.tests.map((t) => t.key));
+    for (const key of state.selected) if (!known.has(key)) state.selected.delete(key);
+    const select = $('project');
+    const current = select.value;
+    select.replaceChildren(el('option', { value: '', textContent: 'All projects' }),
+      ...data.projects.map((p) => el('option', { value: p, textContent: p })));
+    select.value = data.projects.includes(current) ? current : '';
+    render();
+  }
+
+  // keys: test keys to run, or null for all tests (of the chosen project)
+  async function startRun(keys) {
+    const project = $('project').value || undefined;
+    // Mark before the request, so early results from the run are not overwritten
+    const previous = state.results;
+    const queued = keys || state.tests.filter((t) => !project || t.project === project).map((t) => t.key);
+    state.results = Object.fromEntries(queued.map((key) => [key, 'queued']));
+    render();
+    const res = await fetch('/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tests: keys || undefined, project }),
+    });
+    if (!res.ok) {
+      state.results = previous;
+      $('runstate').textContent = (await res.json()).error;
+      render();
+    }
+  }
+
+  $('filter').addEventListener('input', render);
+  $('filter').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !$('runAll').disabled) $('runAll').click(); });
+  $('project').addEventListener('change', render);
+  $('reload').addEventListener('click', loadTests);
+  $('selectVisible').addEventListener('change', (e) => setSelected(visibleTests(), e.target.checked));
+  $('runAll').addEventListener('click', () => {
+    const filtered = $('filter').value.trim() !== '';
+    startRun(filtered ? visibleTests().map((t) => t.key) : null);
+  });
+  $('runSelected').addEventListener('click', () => startRun([...state.selected]));
+  $('stop').addEventListener('click', () => fetch('/stop', { method: 'POST' }));
+
+  const es = new EventSource('/events');
+  es.addEventListener('status', (e) => {
+    const s = JSON.parse(e.data);
+    $('title').textContent = s.title || '';
+    $('step').textContent = s.detail || '';
+    state.current = s.state === 'running' ? s.key : null;
+    render();
+  });
+  es.addEventListener('run', (e) => {
+    const r = JSON.parse(e.data);
+    state.running = r.running;
+    $('runstate').textContent = r.running ? 'Running…' : (r.exitCode === null ? '' : `Finished (exit ${r.exitCode})`);
+    if (!r.running) {
+      // Tests that never started (stopped run, failed dependency)
+      for (const key in state.results) if (state.results[key] === 'queued') delete state.results[key];
+    }
+    render();
+  });
+  es.addEventListener('results', (e) => { Object.assign(state.results, JSON.parse(e.data)); render(); });
+  es.addEventListener('result', (e) => {
+    const r = JSON.parse(e.data);
+    state.results[r.key] = r.state;
+    render();
+  });
+
+  state.projects = [];
+  loadTests();
+</script>
+</body>
+</html>

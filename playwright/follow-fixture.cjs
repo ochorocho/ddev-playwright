@@ -31,8 +31,14 @@ async function post(path, body, contentType) {
   }
 }
 
-function postStatus(title, detail) {
-  return post('/event', JSON.stringify({ title, detail }), 'application/json');
+// `key` matches the viewer's test list: project + absolute file + titles below the file.
+function postStatus(testInfo, state) {
+  return post('/event', JSON.stringify({
+    title: testInfo.title,
+    detail: `${testInfo.project.name} · ${state}`,
+    key: `${testInfo.project.name}|${testInfo.file}|${testInfo.titlePath.slice(1).join(' › ')}`,
+    state,
+  }), 'application/json');
 }
 
 function withFollowAlong(baseTest) {
@@ -72,9 +78,9 @@ function withFollowAlong(baseTest) {
         await use();
         return;
       }
-      await postStatus(testInfo.title, `${testInfo.project.name} · running`);
+      await postStatus(testInfo, 'running');
       await use();
-      await postStatus(testInfo.title, `${testInfo.project.name} · ${testInfo.status}`);
+      await postStatus(testInfo, testInfo.status);
 
       const delay = Number(process.env.PLAYWRIGHT_TEST_DELAY || 0);
       if (delay > 0) await sleep(delay);
