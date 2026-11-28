@@ -335,6 +335,10 @@ use_subdir_fixture() {
   run ddev playwright follow
   assert_failure
   assert_output --partial "follow needs @ochorocho/playwright-popcorn"
+  # popcorn is an alias for follow
+  run ddev playwright popcorn
+  assert_failure
+  assert_output --partial "follow needs @ochorocho/playwright-popcorn"
 
   local package="${POPCORN_PACKAGE:-@ochorocho/playwright-popcorn@0.0.4}"
   if [ -f "${package}" ]; then
