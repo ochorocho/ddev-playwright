@@ -5,16 +5,25 @@ services:
     hostname: ${DDEV_SITENAME}-playwright
     image: ${PLAYWRIGHT_DOCKER_IMAGE:-mcr.microsoft.com/playwright:v1.59.1-noble}
     working_dir: /var/www/html/${PLAYWRIGHT_TEST_DIR:-.}
+    # Reaps orphaned processes (viewer, killed browsers) and stops the container promptly on SIGTERM
+    init: true
     command: tail -f /dev/null
-    user: "${DDEV_UID}:${DDEV_GID}"
+    # Your uid, so test results belong to you on Linux. Rootless Docker needs 0:0 instead:
+    # ddev dotenv set .ddev/.env.playwright --playwright-container-user=0:0
+    user: "${PLAYWRIGHT_CONTAINER_USER:-${DDEV_UID}:${DDEV_GID}}"
+    # Docker's default 64 MB /dev/shm crashes Chromium on heavy pages
+    shm_size: 1gb
     expose:
       - "8077"
       - "9323"
+      - "9325"
     environment:
       - VIRTUAL_HOST=$DDEV_HOSTNAME
       - DDEV_SITENAME=${DDEV_SITENAME}
-      - HTTP_EXPOSE=8077:8077,9323:9323
-      - HTTPS_EXPOSE=8078:8077,9324:9323
+      # DDEV_UID has no home directory in the image; npm needs a writable one
+      - HOME=/tmp
+      - HTTP_EXPOSE=8077:8077,9323:9323,9325:9325
+      - HTTPS_EXPOSE=8078:8077,9324:9323,9326:9325
     labels:
       com.ddev.site-name: ${DDEV_SITENAME}
       com.ddev.approot: $DDEV_APPROOT

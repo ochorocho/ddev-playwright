@@ -3,7 +3,7 @@
 
 ## Description: Run Playwright commands in an isolated Playwright container
 ## Usage: playwright [command] [options]
-## Example: ddev playwright test\nddev playwright test --project=chromium\nddev playwright browser\nddev playwright --version
+## Example: ddev playwright test\nddev playwright test --project=chromium\nddev playwright browser\nddev playwright follow -g @demo\nddev playwright --version
 
 set -eo pipefail
 
@@ -22,6 +22,7 @@ fi
 ARGS=()
 CUSTOM_DIR=""
 SLOW_MO=""
+TEST_DELAY=""
 for arg in "$@"; do
     case "$arg" in
         --dir=*)
@@ -29,6 +30,9 @@ for arg in "$@"; do
             ;;
         --slow-mo=*)
             SLOW_MO="${arg#--slow-mo=}"
+            ;;
+        --test-delay=*)
+            TEST_DELAY="${arg#--test-delay=}"
             ;;
         *)
             ARGS+=("$arg")
@@ -43,8 +47,24 @@ if [ -n "${SLOW_MO}" ] && ! [[ "${SLOW_MO}" =~ ^[0-9]+$ ]]; then
     echo -e "\033[0;31mError:\033[0m --slow-mo expects a non-negative integer (milliseconds), got '${SLOW_MO}'."
     exit 1
 fi
+if [ -n "${TEST_DELAY}" ] && ! [[ "${TEST_DELAY}" =~ ^[0-9]+$ ]]; then
+    echo -e "\033[0;31mError:\033[0m --test-delay expects a non-negative integer (milliseconds), got '${TEST_DELAY}'."
+    exit 1
+fi
 # `ddev exec` has no -e flag, so set the variable via env(1) inside the container
-ENV_PREFIX=(env "PLAYWRIGHT_SLOWMO=${SLOW_MO}")
+ENV_PREFIX=(env "PLAYWRIGHT_SLOWMO=${SLOW_MO}" "PLAYWRIGHT_TEST_DELAY=${TEST_DELAY}")
+
+# `ddev exec` re-quotes its arguments and breaks those with spaces, quotes, `|`
+# or parentheses. User arguments therefore travel base64-encoded in
+# PLAYWRIGHT_ARGS_B64; exec-with-args.sh decodes them and runs "$@" plus them.
+EXEC_WITH_ARGS="/mnt/ddev_config/playwright/exec-with-args.sh"
+
+# Prints the arguments NUL-separated and base64-encoded (nothing without arguments)
+encode_args() {
+    if [ $# -gt 0 ]; then
+        printf '%s\0' "$@" | base64 | tr -d '\n'
+    fi
+}
 
 CMD="${1:-}"
 
@@ -80,6 +100,15 @@ get_report_port() {
     fi
 }
 
+# Get the follow-along viewer port based on protocol
+get_follow_port() {
+    if [ "${DDEV_PRIMARY_URL%://*}" = "http" ] || [ -n "${GITPOD_WORKSPACE_ID:-}" ] || [ "${CODESPACES:-}" = "true" ]; then
+        echo "9325"
+    else
+        echo "9326"
+    fi
+}
+
 # Check if @playwright/test is installed in the project
 check_playwright_installed() {
     if ! ddev exec -s playwright test -d "${PLAYWRIGHT_WORK_DIR}/node_modules/@playwright/test" 2>/dev/null; then
@@ -97,6 +126,23 @@ check_playwright_installed() {
     fi
 }
 
+# Under rootless Docker only root in the container maps to the owner of the
+# project files; any other container user gets EACCES on test-results/, or
+# cannot even read the project. Runs before check_playwright_installed, which
+# would otherwise report a project it cannot read as "not installed".
+check_project_writable() {
+    # A directory missing on the host is a wrong --dir, not a permission problem
+    [ -d "${DDEV_APPROOT}${PLAYWRIGHT_WORK_DIR#/var/www/html}" ] || return 0
+    if ! ddev exec -s playwright test -w "${PLAYWRIGHT_WORK_DIR}" 2>/dev/null; then
+        echo -e "${RED}Error:${NC} the Playwright container (user $(ddev exec -s playwright id -u 2>/dev/null)) cannot write to ${PLAYWRIGHT_WORK_DIR}."
+        echo ""
+        echo "With rootless Docker, run the container as root:"
+        echo "  ddev dotenv set .ddev/.env.playwright --playwright-container-user=0:0"
+        echo "  ddev restart"
+        exit 1
+    fi
+}
+
 # Kill Playwright processes in the container and exit cleanly
 cleanup_ui() {
     echo ""
@@ -106,6 +152,7 @@ cleanup_ui() {
 
 # Launch Playwright UI mode in the browser (foreground, Ctrl+C to stop)
 launch_ui_mode() {
+    check_project_writable
     check_playwright_installed
 
     local ui_port
@@ -165,6 +212,68 @@ show_report() {
     wait $!
 }
 
+stop_follow_viewer() {
+    ddev exec -s playwright bash -c "pkill -INT -f '^node .*playwright-popcorn' 2>/dev/null; exit 0" 2>/dev/null || true
+}
+
+# Also on HUP: the terminal may be gone, so stop the viewer before writing anything
+cleanup_follow() {
+    stop_follow_viewer
+    echo "" 2>/dev/null || true
+    exit 0
+}
+
+# Check if @ochorocho/playwright-popcorn (the follow viewer) is installed in the project
+check_popcorn_installed() {
+    if ! ddev exec -s playwright test -x "${PLAYWRIGHT_WORK_DIR}/node_modules/.bin/playwright-popcorn" 2>/dev/null; then
+        echo -e "${RED}Error:${NC} follow needs @ochorocho/playwright-popcorn in your project."
+        echo ""
+        echo "Install it with:"
+        echo "  ddev exec -s playwright npm install -D @ochorocho/playwright-popcorn"
+        echo ""
+        echo "See https://github.com/ochorocho/playwright-popcorn for the test setup."
+        exit 1
+    fi
+}
+
+# Run tests one by one with a live viewer (@ochorocho/playwright-popcorn).
+# In a terminal the viewer runs the tests picked in its sidebar; otherwise the tests run once.
+follow_tests() {
+    check_project_writable
+    check_playwright_installed
+    check_popcorn_installed
+
+    local follow_port pid attempts=0
+    follow_port=$(get_follow_port)
+    local popcorn=(env "PLAYWRIGHT_ARGS_B64=$(encode_args "$@")" bash "${EXEC_WITH_ARGS}"
+        npx playwright-popcorn --host=0.0.0.0 --port=9325 "--slow-mo=${SLOW_MO:-1000}" "--test-delay=${TEST_DELAY:-0}")
+
+    stop_follow_viewer
+
+    if ! { [ -t 0 ] && [ -t 1 ]; }; then
+        # No terminal (CI, scripts): run once and exit with Playwright's exit code
+        ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright "${popcorn[@]}" --once
+        exit $?
+    fi
+
+    trap cleanup_follow INT TERM HUP
+    ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright "${popcorn[@]}" &
+    pid=$!
+    until ddev exec -s playwright curl -sf -o /dev/null http://localhost:9325/status 2>/dev/null; do
+        attempts=$((attempts + 1))
+        if ! kill -0 "${pid}" 2>/dev/null || [ "${attempts}" -ge 15 ]; then
+            echo -e "${RED}Error:${NC} the follow viewer did not start (see the output above)."
+            stop_follow_viewer
+            exit 1
+        fi
+        sleep 1
+    done
+
+    echo -e "${GREEN}Follow along at:${NC} ${DDEV_PRIMARY_URL}:${follow_port}"
+    ddev launch ":${follow_port}"
+    wait "${pid}"
+}
+
 # Show help text
 show_help() {
     echo -e "${BOLD}Playwright for DDEV${NC}"
@@ -174,6 +283,7 @@ show_help() {
     echo "  ddev playwright test [options]         Run Playwright tests"
     echo "  ddev playwright browser                Launch Playwright UI mode in your browser"
     echo "  ddev playwright show-report            Open the last HTML test report"
+    echo "  ddev playwright follow [test options]  Pick and run tests one by one with a live view"
     echo "  ddev playwright --version              Show Playwright version"
     echo "  ddev playwright install                Install browsers (usually not needed)"
     echo ""
@@ -181,6 +291,7 @@ show_help() {
     echo "  --dir=<path>    Override the Playwright working directory for this command."
     echo "                  Path is relative to the project root (e.g., --dir=test/E2E)."
     echo "  --slow-mo=<ms>  Slow down each Playwright operation (see Configuration below)."
+    echo "  --test-delay=<ms>  Pause after each test (follow mode, needs the popcorn fixture)."
     echo ""
     echo -e "${BOLD}Examples:${NC}"
     echo "  ddev playwright test                             Run all tests headlessly"
@@ -193,13 +304,24 @@ show_help() {
     echo "  ddev playwright test --slow-mo=500               Delay each action by 500ms"
     echo "  ddev playwright browser                          Start interactive UI mode"
     echo "  ddev playwright show-report                      View last test report"
+    echo "  ddev playwright follow -g @demo                  Watch @demo tests live (1s per action)"
+    echo "  ddev playwright --slow-mo=500 --test-delay=3000 follow tests/login.spec.ts"
     echo ""
     echo -e "${BOLD}Configuration:${NC}"
     echo "  --slow-mo sets PLAYWRIGHT_SLOWMO in the container. Add to playwright.config.ts:"
     echo "    use: { launchOptions: { slowMo: Number(process.env.PLAYWRIGHT_SLOWMO ?? 0) } }"
     echo ""
+    echo "  follow needs @ochorocho/playwright-popcorn and its fixture in your tests:"
+    echo "    ddev exec -s playwright npm install -D @ochorocho/playwright-popcorn"
+    echo "    import { withFollowAlong } from '@ochorocho/playwright-popcorn';"
+    echo "    export const test = withFollowAlong(base);"
+    echo ""
     echo "  Set test directory (if Playwright is not in project root):"
     echo "    ddev dotenv set .ddev/.env.playwright --playwright-test-dir=\"test/Playwright\""
+    echo "    ddev restart"
+    echo ""
+    echo "  Rootless Docker (EACCES on test-results/): run the container as root:"
+    echo "    ddev dotenv set .ddev/.env.playwright --playwright-container-user=0:0"
     echo "    ddev restart"
     echo ""
     echo "  Change Docker image version:"
@@ -219,6 +341,10 @@ case "${CMD}" in
     show-report)
         show_report
         ;;
+    follow)
+        shift
+        follow_tests "$@"
+        ;;
     --help|-h|"")
         show_help
         ;;
@@ -232,9 +358,11 @@ case "${CMD}" in
         exit 1
         ;;
     *)
+        check_project_writable
         check_playwright_installed
-        # Pass all arguments through to npx playwright in the container
+        # Pass all arguments through to npx playwright in the container, unchanged
         # ddev exec -d sets working directory (not detached mode)
-        ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright "${ENV_PREFIX[@]}" npx playwright "$@"
+        ddev exec -d "${PLAYWRIGHT_WORK_DIR}" -s playwright "${ENV_PREFIX[@]}" "PLAYWRIGHT_ARGS_B64=$(encode_args "$@")" \
+            bash "${EXEC_WITH_ARGS}" npx playwright
         ;;
 esac

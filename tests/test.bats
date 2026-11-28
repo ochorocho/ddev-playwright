@@ -233,6 +233,157 @@ use_subdir_fixture() {
   assert_output --partial "SLOWMO=50"
 }
 
+@test "container user is configurable for rootless Docker" {
+  set -eu -o pipefail
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+  run ddev exec -s playwright npm install
+  assert_success
+
+  echo "# runs as DDEV_UID by default, with a 1 GB /dev/shm" >&3
+  run ddev exec -s playwright id -u
+  assert_output "$(id -u)"
+  run ddev exec -s playwright df -k --output=size /dev/shm
+  assert_output --partial "1048576"
+
+  echo "# PLAYWRIGHT_CONTAINER_USER from .env.playwright switches it" >&3
+  run ddev dotenv set .ddev/.env.playwright --playwright-container-user=0:0
+  assert_success
+  run ddev restart -y
+  assert_success
+  run ddev exec -s playwright id -u
+  assert_output "0"
+  run ddev playwright test -g "slowmo env"
+  assert_success
+  assert_output --partial "1 passed"
+
+  # Docker Desktop's file sharing ignores container uids, so only Linux can show this
+  if [ "$(uname -s)" = "Linux" ]; then
+    echo "# a container user that cannot write gets a pointer to the setting" >&3
+    run ddev dotenv set .ddev/.env.playwright --playwright-container-user=12345:12345
+    assert_success
+    run ddev restart -y
+    assert_success
+    run ddev playwright test
+    assert_failure
+    assert_output --partial "cannot write to /var/www/html"
+    assert_output --partial "--playwright-container-user=0:0"
+  fi
+}
+
+@test "arguments reach playwright unchanged" {
+  set -eu -o pipefail
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+  run ddev exec -s playwright npm install
+  assert_success
+  cp "${DIR}/tests/testdata-quoting/quoting.spec.ts" "${TESTDIR}/tests/"
+
+  echo "# exec-with-args.sh delivers the exact argv, also with no arguments at all" >&3
+  # The format travels encoded too: ddev exec would mangle it like any other argument
+  local encoded
+  encoded=$(printf '%s\0' '<%s>\n' "A2|B6" "C10 " "it's (x)" | base64 | tr -d '\n')
+  run ddev exec -s playwright env "PLAYWRIGHT_ARGS_B64=${encoded}" bash /mnt/ddev_config/playwright/exec-with-args.sh printf
+  assert_success
+  assert_output "<A2|B6>
+<C10 >
+<it's (x)>"
+  run ddev exec -s playwright bash /mnt/ddev_config/playwright/exec-with-args.sh echo only
+  assert_success
+  assert_output "only"
+
+  echo "# -g with |, a trailing space, a quote and parentheses" >&3
+  run ddev playwright test --list -g "A2|B6"
+  assert_success
+  assert_output --partial "A2 alpha"
+  assert_output --partial "B6 beta"
+  assert_output --partial "Total: 2 tests"
+  run ddev playwright test --list -g "C10 "
+  assert_success
+  assert_output --partial "C10 gamma"
+  assert_output --partial "Total: 1 test "
+  run ddev playwright test --list -g "it's (x)"
+  assert_success
+  assert_output --partial "Total: 1 test "
+
+  echo "# a failing test still fails the command" >&3
+  run ddev playwright test -g "always fails"
+  assert_failure
+  assert_output --partial "1 failed"
+
+  run ddev playwright --version
+  assert_success
+  assert_output --partial "Version"
+}
+
+# POPCORN_PACKAGE: npm package spec or a local `npm pack` tarball of @ochorocho/playwright-popcorn
+@test "follow runs tests one by one with a live viewer" {
+  set -eu -o pipefail
+  run ddev add-on get "${DIR}"
+  assert_success
+  run ddev restart -y
+  assert_success
+  run ddev exec -s playwright npm install
+  assert_success
+  cp "${DIR}/tests/testdata-follow/follow.spec.ts" "${TESTDIR}/tests/"
+
+  echo "# follow asks for the package when it is missing" >&3
+  run ddev playwright follow
+  assert_failure
+  assert_output --partial "follow needs @ochorocho/playwright-popcorn"
+
+  local package="${POPCORN_PACKAGE:-@ochorocho/playwright-popcorn@0.0.4}"
+  if [ -f "${package}" ]; then
+    cp "${package}" "${TESTDIR}/popcorn.tgz"
+    package=./popcorn.tgz
+  fi
+  run ddev exec -s playwright npm install --no-save "${package}"
+  assert_success
+
+  run ddev playwright --test-delay=abc follow
+  assert_failure
+  assert_output --partial "--test-delay expects a non-negative integer"
+
+  echo "# follow streams frames and waits --test-delay between tests" >&3
+  run ddev playwright --slow-mo=10 --test-delay=1500 follow -g "follow "
+  assert_success
+  assert_output --partial "2 passed"
+  assert_output --regexp "Viewer received [1-9][0-9]* frames"
+
+  echo "# arguments with spaces, quotes and parentheses arrive unchanged" >&3
+  run ddev playwright --slow-mo=0 follow -g "follow (first|nothing)$" --grep-invert "it's not"
+  assert_success
+  assert_output --partial "1 passed"
+
+  echo "# viewer is stopped after a non-interactive run" >&3
+  run ddev exec -s playwright curl -sf http://localhost:9325/status
+  assert_failure
+
+  echo "# Playwright's exit code is passed on" >&3
+  run ddev playwright --slow-mo=0 follow -g "no such test"
+  assert_failure
+  assert_output --partial "No tests found"
+
+  echo "# Without follow, the fixture is inert (no viewer needed)" >&3
+  run ddev playwright test -g "follow "
+  assert_success
+  refute_output --partial "[follow-along]"
+
+  run ddev describe
+  assert_output --partial "playwright:9325"
+
+  run ddev playwright --help
+  assert_output --partial "ddev playwright follow"
+
+  run ddev add-on remove playwright
+  assert_success
+  assert_file_not_exist "${TESTDIR}/.ddev/playwright/exec-with-args.sh"
+}
+
 # bats test_tags=release
 @test "install from release" {
   set -eu -o pipefail
